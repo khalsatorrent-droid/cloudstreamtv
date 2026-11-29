@@ -1,0 +1,191 @@
+diff --git a/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/source/SampleDataQueue.java b/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/source/SampleDataQueue.java
+index a7bfa9a..c84fe63 100644
+--- a/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/source/SampleDataQueue.java
++++ b/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/source/SampleDataQueue.java
+@@ -18,6 +18,7 @@ package androidx.media3.exoplayer.source;
+ import static com.google.common.base.Preconditions.checkArgument;
+ import static com.google.common.base.Preconditions.checkNotNull;
+ import static com.google.common.base.Preconditions.checkState;
++import static java.lang.Math.max;
+ import static java.lang.Math.min;
+ 
+ import androidx.annotation.Nullable;
+@@ -174,13 +175,30 @@ import java.util.Arrays;
+     return totalBytesWritten;
+   }
+ 
++  /** For copying into allocations outside the Java heap, the loading thread only */
++  @Nullable private byte[] offHeapScratch;
++
+   public int sampleData(DataReader input, int length, boolean allowEndOfInput) throws IOException {
+     length = preAppend(length);
+-    int bytesAppended =
+-        input.read(
+-            writeAllocationNode.allocation.data,
+-            writeAllocationNode.translateOffset(totalBytesWritten),
+-            length);
++    Allocation writeAllocation = writeAllocationNode.allocation;
++    int bytesAppended;
++    if (writeAllocation.buffer != null) {
++      if (offHeapScratch == null || offHeapScratch.length < length) {
++        offHeapScratch = new byte[max(length, allocationLength)];
++      }
++      bytesAppended = input.read(offHeapScratch, 0, length);
++      if (bytesAppended > 0) {
++        ByteBuffer target = writeAllocation.buffer.duplicate();
++        target.position(writeAllocationNode.translateOffset(totalBytesWritten));
++        target.put(offHeapScratch, 0, bytesAppended);
++      }
++    } else {
++      bytesAppended =
++          input.read(
++              writeAllocation.data,
++              writeAllocationNode.translateOffset(totalBytesWritten),
++              length);
++    }
+     if (bytesAppended == C.RESULT_END_OF_INPUT) {
+       if (allowEndOfInput) {
+         return C.RESULT_END_OF_INPUT;
+@@ -194,10 +212,17 @@ import java.util.Arrays;
+   public void sampleData(ParsableByteArray buffer, int length) {
+     while (length > 0) {
+       int bytesAppended = preAppend(length);
+-      buffer.readBytes(
+-          writeAllocationNode.allocation.data,
+-          writeAllocationNode.translateOffset(totalBytesWritten),
+-          bytesAppended);
++      Allocation writeAllocation = writeAllocationNode.allocation;
++      if (writeAllocation.buffer != null) {
++        ByteBuffer target = writeAllocation.buffer.duplicate();
++        target.position(writeAllocationNode.translateOffset(totalBytesWritten));
++        buffer.readBytes(target, bytesAppended);
++      } else {
++        buffer.readBytes(
++            writeAllocation.data,
++            writeAllocationNode.translateOffset(totalBytesWritten),
++            bytesAppended);
++      }
+       length -= bytesAppended;
+       postAppend(bytesAppended);
+     }
+@@ -407,7 +432,15 @@ import java.util.Arrays;
+     while (remaining > 0) {
+       int toCopy = min(remaining, (int) (allocationNode.endPosition - absolutePosition));
+       Allocation allocation = allocationNode.allocation;
+-      target.put(allocation.data, allocationNode.translateOffset(absolutePosition), toCopy);
++      int from = allocationNode.translateOffset(absolutePosition);
++      if (allocation.buffer != null) {
++        ByteBuffer source = allocation.buffer.duplicate();
++        source.position(from);
++        source.limit(from + toCopy);
++        target.put(source);
++      } else {
++        target.put(allocation.data, from, toCopy);
++      }
+       remaining -= toCopy;
+       absolutePosition += toCopy;
+       if (absolutePosition == allocationNode.endPosition) {
+@@ -433,12 +466,14 @@ import java.util.Arrays;
+     while (remaining > 0) {
+       int toCopy = min(remaining, (int) (allocationNode.endPosition - absolutePosition));
+       Allocation allocation = allocationNode.allocation;
+-      System.arraycopy(
+-          allocation.data,
+-          allocationNode.translateOffset(absolutePosition),
+-          target,
+-          length - remaining,
+-          toCopy);
++      int from = allocationNode.translateOffset(absolutePosition);
++      if (allocation.buffer != null) {
++        ByteBuffer source = allocation.buffer.duplicate();
++        source.position(from);
++        source.get(target, length - remaining, toCopy);
++      } else {
++        System.arraycopy(allocation.data, from, target, length - remaining, toCopy);
++      }
+       remaining -= toCopy;
+       absolutePosition += toCopy;
+       if (absolutePosition == allocationNode.endPosition) {
+diff --git a/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/upstream/Allocation.java b/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/upstream/Allocation.java
+index cca3d6b..ccc1509 100644
+--- a/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/upstream/Allocation.java
++++ b/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/upstream/Allocation.java
+@@ -15,7 +15,9 @@
+  */
+ package androidx.media3.exoplayer.upstream;
+ 
++import androidx.annotation.Nullable;
+ import androidx.media3.common.util.UnstableApi;
++import java.nio.ByteBuffer;
+ 
+ /**
+  * An allocation within a byte array.
+@@ -42,5 +44,25 @@ public final class Allocation {
+   public Allocation(byte[] data, int offset) {
+     this.data = data;
+     this.offset = offset;
++    this.buffer = null;
++  }
++
++  private static final byte[] NO_DATA = new byte[0];
++
++  /**
++   * Space outside the Java heap (CloudStream TV). When set, {@link #data} is empty and the space
++   * is {@code buffer} from index {@link #offset}. Off-heap space keeps a large read ahead from
++   * filling the Java heap, which on a TV stick makes long collections that stall playback.
++   */
++  @Nullable public final ByteBuffer buffer;
++
++  /**
++   * @param buffer The buffer holding the allocated space, from index {@code offset}.
++   * @param offset The index of the allocated space in {@code buffer}.
++   */
++  public Allocation(ByteBuffer buffer, int offset) {
++    this.data = NO_DATA;
++    this.offset = offset;
++    this.buffer = buffer;
+   }
+ }
+diff --git a/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/upstream/DefaultAllocator.java b/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/upstream/DefaultAllocator.java
+index 368e877..8e5323a 100644
+--- a/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/upstream/DefaultAllocator.java
++++ b/libraries/exoplayer/src/main/java/androidx/media3/exoplayer/upstream/DefaultAllocator.java
+@@ -31,6 +31,20 @@ public final class DefaultAllocator implements Allocator {
+ 
+   private static final int AVAILABLE_EXTRA_CAPACITY = 100;
+ 
++  /** Makes allocations, for example outside the Java heap (CloudStream TV). */
++  public interface AllocationFactory {
++    /** Returns a new allocation of {@code size} bytes, or null to use a Java array. */
++    @Nullable
++    Allocation create(int size);
++  }
++
++  @Nullable private volatile AllocationFactory allocationFactory;
++
++  /** Sets how new allocations are made, null for Java arrays. */
++  public void setAllocationFactory(@Nullable AllocationFactory allocationFactory) {
++    this.allocationFactory = allocationFactory;
++  }
++
+   private final boolean trimOnReset;
+   private final int individualAllocationSize;
+   @Nullable private final byte[] initialAllocationBlock;
+@@ -104,7 +118,16 @@ public final class DefaultAllocator implements Allocator {
+       allocation = checkNotNull(availableAllocations[--availableCount]);
+       availableAllocations[availableCount] = null;
+     } else {
+-      allocation = new Allocation(new byte[individualAllocationSize], 0);
++      @Nullable AllocationFactory factory = allocationFactory;
++      @Nullable Allocation made = null;
++      if (factory != null) {
++        try {
++          made = factory.create(individualAllocationSize);
++        } catch (RuntimeException | OutOfMemoryError e) {
++          made = null;
++        }
++      }
++      allocation = made != null ? made : new Allocation(new byte[individualAllocationSize], 0);
+       if (allocatedCount > availableAllocations.length) {
+         // Make availableAllocations be large enough to contain all allocations made by this
+         // allocator so that release() does not need to grow the availableAllocations array. See

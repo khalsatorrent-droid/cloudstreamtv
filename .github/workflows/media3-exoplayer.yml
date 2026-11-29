@@ -1,0 +1,49 @@
+name: Build patched media3 exoplayer
+
+# Builds media3's lib-exoplayer with the patches in media3-patches/ (read-ahead buffer outside
+# the Java heap) and commits the AAR to app/libs on the same branch. Runs when the patches
+# change. The app uses that AAR in place of androidx.media3:media3-exoplayer.
+
+on:
+  push:
+    paths:
+      - 'media3-patches/**'
+      - '.github/workflows/media3-exoplayer.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v6
+
+    - uses: actions/setup-java@v5
+      with:
+        distribution: temurin
+        java-version: 17
+
+    - name: Build lib-exoplayer
+      run: |
+        MEDIA3_VERSION="$(grep '^media3 = ' gradle/libs.versions.toml | cut -d'"' -f2)"
+        echo "media3 $MEDIA3_VERSION"
+        git clone --depth 1 --branch "$MEDIA3_VERSION" https://github.com/androidx/media /tmp/media3
+        cd /tmp/media3
+        for p in "$GITHUB_WORKSPACE"/media3-patches/*.patch; do git apply "$p"; done
+        git diff --stat
+        ./gradlew --no-daemon :lib-exoplayer:assembleRelease
+        AAR="$(find libraries/exoplayer -name '*release.aar' | head -1)"
+        mkdir -p "$GITHUB_WORKSPACE/app/libs"
+        cp "$AAR" "$GITHUB_WORKSPACE/app/libs/media3-exoplayer-patched.aar"
+        echo "$MEDIA3_VERSION" > "$GITHUB_WORKSPACE/app/libs/media3-exoplayer-patched.version"
+
+    - name: Commit the AAR
+      run: |
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git add app/libs/media3-exoplayer-patched.aar app/libs/media3-exoplayer-patched.version
+        if git diff --cached --quiet; then echo "unchanged"; exit 0; fi
+        git commit -m "Build patched media3 exoplayer"
+        git push
