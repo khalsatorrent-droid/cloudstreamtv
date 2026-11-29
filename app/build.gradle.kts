@@ -111,6 +111,14 @@ android {
 
         manifestPlaceholders["target_sdk_version"] = libs.versions.targetSdk.get()
 
+        // Dolby Vision profile 7 to 8.1 conversion (from NuvioTV): app/src/main/cpp with the
+        // prebuilt libdovi in third_party/libdovi. ABIs without a prebuilt get a stub
+        externalNativeBuild {
+            cmake {
+                arguments("-DDOVI_ENABLE_LIBDOVI=ON")
+            }
+        }
+
         // Reads local.properties
         val localProperties = gradleLocalProperties(rootDir, project.providers)
 
@@ -210,6 +218,12 @@ android {
 
     lint {
         checkReleaseBuilds = false
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
     }
 
     buildFeatures {
