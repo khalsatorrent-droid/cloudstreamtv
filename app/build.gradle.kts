@@ -281,6 +281,8 @@ dependencies {
     // with media3-patches/ (read-ahead buffer outside the Java heap). These are its own
     // dependencies, which a local AAR does not bring along
     implementation(files("libs/media3-exoplayer-patched.aar"))
+    // Nullness annotations used by the Dolby Vision Matroska extractor from NuvioTV
+    compileOnly("org.checkerframework:checker-qual:3.43.0")
     val media3Version = libs.versions.media3.get()
     implementation("androidx.media3:media3-decoder:$media3Version")
     implementation("androidx.media3:media3-extractor:$media3Version")
