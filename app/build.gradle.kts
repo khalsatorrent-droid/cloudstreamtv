@@ -263,6 +263,17 @@ dependencies {
 
     // Media 3 (ExoPlayer)
     implementation(libs.bundles.media3)
+    // media3-exoplayer itself comes from app/libs, built by .github/workflows/media3-exoplayer.yml
+    // with media3-patches/ (read-ahead buffer outside the Java heap). These are its own
+    // dependencies, which a local AAR does not bring along
+    implementation(files("libs/media3-exoplayer-patched.aar"))
+    val media3Version = libs.versions.media3.get()
+    implementation("androidx.media3:media3-decoder:$media3Version")
+    implementation("androidx.media3:media3-extractor:$media3Version")
+    implementation("androidx.media3:media3-datasource:$media3Version")
+    implementation("androidx.media3:media3-database:$media3Version")
+    implementation("androidx.collection:collection:1.5.0")
+    implementation("androidx.exifinterface:exifinterface:1.3.6")
     implementation(libs.video)
 
     // FFmpeg Decoding
@@ -375,4 +386,9 @@ dokka {
             }
         }
     }
+}
+
+// The stock exoplayer module is replaced by app/libs/media3-exoplayer-patched.aar
+configurations.configureEach {
+    exclude(group = "androidx.media3", module = "media3-exoplayer")
 }
