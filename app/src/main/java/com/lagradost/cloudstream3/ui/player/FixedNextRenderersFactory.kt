@@ -24,6 +24,10 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 class FixedNextRenderersFactory(
     context: Context,
     private val compressor: DynamicRangeCompressor? = null,
+    /** Stereo downmix and volume boost, see [AudioExtras] */
+    private val extraProcessors: List<AudioProcessor> = emptyList(),
+    /** Decode everything in the app instead of passing Dolby/DTS to the TV */
+    private val forcePcm: Boolean = false,
 ) : NextRenderersFactory(context) {
     /** Somehow the nextlib authors decided that we need a text renderer that causes
      * "ERROR_CODE_FAILED_RUNTIME_CHECK".
@@ -53,18 +57,10 @@ class FixedNextRenderersFactory(
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean
     ): AudioSink? {
-        val activeCompressor = compressor
-            ?: return super.buildAudioSink(
-                context,
-                enableFloatOutput,
-                enableAudioTrackPlaybackParams
-            )
-
-        return DefaultAudioSink.Builder(context)
-            .setEnableFloatOutput(enableFloatOutput)
-            .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
-            .setAudioProcessors(arrayOf<AudioProcessor>(activeCompressor))
-            .build()
+        return buildCustomAudioSink(
+            context, enableFloatOutput, enableAudioTrackPlaybackParams,
+            compressor, extraProcessors, forcePcm
+        ) ?: super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
     }
 }
 
@@ -73,6 +69,10 @@ class FixedNextRenderersFactory(
 open class FixedNextRenderersFactoryWithoutVideo(
     context: Context,
     private val compressor: DynamicRangeCompressor? = null,
+    /** Stereo downmix and volume boost, see [AudioExtras] */
+    private val extraProcessors: List<AudioProcessor> = emptyList(),
+    /** Decode everything in the app instead of passing Dolby/DTS to the TV */
+    private val forcePcm: Boolean = false,
 ) : DefaultRenderersFactory(context) {
     /** Somehow the nextlib authors decided that we need a text renderer that causes
      * "ERROR_CODE_FAILED_RUNTIME_CHECK".
@@ -101,18 +101,10 @@ open class FixedNextRenderersFactoryWithoutVideo(
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean
     ): AudioSink? {
-        val activeCompressor = compressor
-            ?: return super.buildAudioSink(
-                context,
-                enableFloatOutput,
-                enableAudioTrackPlaybackParams
-            )
-
-        return DefaultAudioSink.Builder(context)
-            .setEnableFloatOutput(enableFloatOutput)
-            .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
-            .setAudioProcessors(arrayOf<AudioProcessor>(activeCompressor))
-            .build()
+        return buildCustomAudioSink(
+            context, enableFloatOutput, enableAudioTrackPlaybackParams,
+            compressor, extraProcessors, forcePcm
+        ) ?: super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
     }
 
     override fun buildAudioRenderers(
@@ -156,4 +148,32 @@ open class FixedNextRenderersFactoryWithoutVideo(
     companion object {
         const val TAG = "NextRenderersFactory"
     }
+}
+
+
+/**
+ * The audio sink with the sound options, or null when none is on: then the parent factory's
+ * sink is used unmodified, as before these options existed.
+ */
+@OptIn(UnstableApi::class)
+fun buildCustomAudioSink(
+    context: Context,
+    enableFloatOutput: Boolean,
+    enableAudioTrackPlaybackParams: Boolean,
+    compressor: DynamicRangeCompressor?,
+    extraProcessors: List<AudioProcessor>,
+    forcePcm: Boolean,
+): AudioSink? {
+    val processors = extraProcessors + listOfNotNull(compressor)
+    if (processors.isEmpty() && !forcePcm) return null
+    return DefaultAudioSink.Builder(context)
+        // The processors work on 16 bit sound
+        .setEnableFloatOutput(enableFloatOutput && extraProcessors.isEmpty())
+        .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
+        .setAudioProcessors(processors.toTypedArray())
+        .apply {
+            @Suppress("DEPRECATION")
+            if (forcePcm) setAudioCapabilities(androidx.media3.exoplayer.audio.AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+        }
+        .build()
 }

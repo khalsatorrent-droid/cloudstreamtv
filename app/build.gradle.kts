@@ -111,6 +111,14 @@ android {
 
         manifestPlaceholders["target_sdk_version"] = libs.versions.targetSdk.get()
 
+        // Dolby Vision profile 7 to 8.1 conversion (from NuvioTV): app/src/main/cpp with the
+        // prebuilt libdovi in third_party/libdovi. ABIs without a prebuilt get a stub
+        externalNativeBuild {
+            cmake {
+                arguments("-DDOVI_ENABLE_LIBDOVI=ON")
+            }
+        }
+
         // Reads local.properties
         val localProperties = gradleLocalProperties(rootDir, project.providers)
 
@@ -212,6 +220,12 @@ android {
         checkReleaseBuilds = false
     }
 
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
+    }
+
     buildFeatures {
         buildConfig = true
         viewBinding = true
@@ -267,6 +281,8 @@ dependencies {
     // with media3-patches/ (read-ahead buffer outside the Java heap). These are its own
     // dependencies, which a local AAR does not bring along
     implementation(files("libs/media3-exoplayer-patched.aar"))
+    // Nullness annotations used by the Dolby Vision Matroska extractor from NuvioTV
+    compileOnly("org.checkerframework:checker-qual:3.43.0")
     val media3Version = libs.versions.media3.get()
     implementation("androidx.media3:media3-decoder:$media3Version")
     implementation("androidx.media3:media3-extractor:$media3Version")

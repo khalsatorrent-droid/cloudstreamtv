@@ -95,6 +95,15 @@
     <string name="match_frame_rate_key">match_frame_rate_key</string>
     <string name="match_frame_rate_mode_key">match_frame_rate_mode_key</string>
     <string name="match_resolution_key">match_resolution_key</string>
+    <string name="dolby_vision_7_mode_key">dolby_vision_7_mode_key</string>
+    <string name="dolby_vision_5_to_81_key">dolby_vision_5_to_81_key</string>
+    <string name="strip_hdr10plus_key">strip_hdr10plus_key</string>
+    <string name="stereo_downmix_key">stereo_downmix_key</string>
+    <string name="volume_boost_db_key">volume_boost_db_key</string>
+    <string name="skip_silence_key">skip_silence_key</string>
+    <string name="back_buffer_seconds_key">back_buffer_seconds_key</string>
+    <string name="min_buffer_seconds_key">min_buffer_seconds_key</string>
+    <string name="parallel_connections_key">parallel_connections_key</string>
     <string name="tunneled_playback_key">tunneled_playback_key</string>
     <string name="show_playback_stats_key">show_playback_stats_key</string>
     <string name="dolby_vision_as_hdr10_key">dolby_vision_as_hdr10_key</string>

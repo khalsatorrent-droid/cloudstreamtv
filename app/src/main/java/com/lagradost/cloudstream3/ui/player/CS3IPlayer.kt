@@ -829,6 +829,45 @@ class CS3IPlayer : IPlayer {
         private const val TV_READ_BUFFER_BYTES = 512 * 1024
         private const val DISPLAY_SETTLE_MS = 700L
         private const val PREFLIGHT_TIMEOUT_MS = 6000L
+
+        /** TV: kept after playing, 0 by default, from the Back buffer setting */
+        private fun tvBackBufferMs(context: Context): Int =
+            PreferenceManager.getDefaultSharedPreferences(context)
+                .getInt(context.getString(R.string.back_buffer_seconds_key), 0)
+                .coerceIn(0, 60) * 1000
+
+        /** TV: loading starts again below this, the whole length unless set lower */
+        private fun tvMinBufferMs(context: Context): Int =
+            PreferenceManager.getDefaultSharedPreferences(context)
+                .getInt(context.getString(R.string.min_buffer_seconds_key), 0)
+                .takeIf { it > 0 }?.times(1000) ?: TV_MIN_BUFFER_MS
+
+        /**
+         * Dolby Vision options from NuvioTV: profile 7 to 8.1 (and 5 to 8.1) with libdovi, and
+         * removing HDR10+. Without any of them the extractors are unchanged.
+         */
+        private fun dolbyVisionExtractors(
+            context: Context,
+            delegate: androidx.media3.extractor.ExtractorsFactory
+        ): androidx.media3.extractor.ExtractorsFactory {
+            val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+            val convert = !isLayout(PHONE) &&
+                    prefs.getInt(context.getString(R.string.dolby_vision_7_mode_key), 0) == 1 &&
+                    com.lagradost.cloudstream3.ui.player.dolbyvision.DoviBridge.isAvailable()
+            val dv5 = convert && prefs.getBoolean(context.getString(R.string.dolby_vision_5_to_81_key), false)
+            val stripHdr10Plus = prefs.getBoolean(context.getString(R.string.strip_hdr10plus_key), false)
+            if (!convert && !stripHdr10Plus) return delegate
+            Log.i(TAG, "Dolby Vision: convert=$convert dv5=$dv5 stripHdr10Plus=$stripHdr10Plus")
+            return com.lagradost.cloudstream3.ui.player.dolbyvision.DolbyVisionExtractorsFactory(
+                delegate = delegate,
+                config = com.lagradost.cloudstream3.ui.player.dolbyvision.DolbyVisionConversionConfig(
+                    active = convert,
+                    dv5Enabled = dv5,
+                    manualDv81 = convert,
+                ),
+                stripHdr10PlusSei = stripHdr10Plus,
+            )
+        }
         private const val DISPLAY_SWITCH_TIMEOUT_MS = 4000L
         private const val MAX_AUTOMATIC_TARGET_BUFFER_BYTES = 400L * 1024L * 1024L
         private const val TV_HEAP_RESERVE_BYTES = 176L * 1024L * 1024L
@@ -1214,9 +1253,18 @@ class CS3IPlayer : IPlayer {
             val headers =
                 refererMap + link.headers // Adds the headers from the provider, e.g Authorization
 
-            return source.apply {
-                setDefaultRequestProperties(headers)
+            source.setDefaultRequestProperties(headers)
+            // Parallel connections (NuvioTV), for plain video files only: playlists already
+            // fetch many small pieces
+            val connections = CloudStreamApp.context?.let { ctx ->
+                PreferenceManager.getDefaultSharedPreferences(ctx)
+                    .getInt(ctx.getString(R.string.parallel_connections_key), 1)
+            } ?: 1
+            if (connections > 1 && !isLayout(PHONE) && link.type == ExtractorLinkType.VIDEO) {
+                Log.d(TAG, "Using $connections parallel connections for $link")
+                return ParallelHttpDataSource.Factory(source, connections)
             }
+            return source
         }
 
         private fun Context.createOfflineSource(): DataSource.Factory {
@@ -1281,6 +1329,8 @@ class CS3IPlayer : IPlayer {
             if (!isLayout(TV or EMULATOR)) return false
             // The standard engine plays like NuvioTV's default, which does not tunnel
             if (useStandardEngine(context)) return false
+            // Skipping silence changes the timing of the sound, a tunneled decoder cannot follow
+            if (AudioExtras.skipSilence(context)) return false
             return PreferenceManager.getDefaultSharedPreferences(context)
                 .getBoolean(context.getString(R.string.tunneled_playback_key), true)
         }
@@ -1576,9 +1626,11 @@ class CS3IPlayer : IPlayer {
                     compressor =
                         if (isCompressorEnabled) DynamicRangeCompressor().apply { restoreSavedSettings() } else null
 
+                    val audioProcessors = AudioExtras.processors(context)
+                    val forcePcm = AudioExtras.forcePcm(context)
                     val factory =
                         if (isAudioOnly) {
-                            FixedNextRenderersFactoryWithoutVideo(context, compressor).apply {
+                            FixedNextRenderersFactoryWithoutVideo(context, compressor, audioProcessors, forcePcm).apply {
                                 setEnableDecoderFallback(true)
                                 setExtensionRendererMode(
                                     if (isSoftwareDecodingPreferred)
@@ -1588,7 +1640,7 @@ class CS3IPlayer : IPlayer {
                                 )
                             }
                         } else if (isSoftwareDecodingEnabled) {
-                            FixedNextRenderersFactory(context, compressor).apply {
+                            FixedNextRenderersFactory(context, compressor, audioProcessors, forcePcm).apply {
                                 setEnableDecoderFallback(true)
                                 setExtensionRendererMode(
                                     if (isSoftwareDecodingPreferred)
@@ -1599,7 +1651,7 @@ class CS3IPlayer : IPlayer {
                             }
                         } else {
                             val activeCompressor = compressor
-                            if (activeCompressor == null) {
+                            if (activeCompressor == null && audioProcessors.isEmpty() && !forcePcm) {
                                 // no nextlib = EXTENSION_RENDERER_MODE_OFF, no compressor = fully default sink
                                 DefaultRenderersFactory(context)
                             } else {
@@ -1609,13 +1661,10 @@ class CS3IPlayer : IPlayer {
                                         ctx: Context,
                                         enableFloatOutput: Boolean,
                                         enableAudioTrackPlaybackParams: Boolean
-                                    ) = DefaultAudioSink.Builder(ctx)
-                                        .setEnableFloatOutput(enableFloatOutput)
-                                        .setEnableAudioOutputPlaybackParameters(
-                                            enableAudioTrackPlaybackParams
-                                        )
-                                        .setAudioProcessors(arrayOf<AudioProcessor>(activeCompressor))
-                                        .build()
+                                    ) = buildCustomAudioSink(
+                                        ctx, enableFloatOutput, enableAudioTrackPlaybackParams,
+                                        activeCompressor, audioProcessors, forcePcm
+                                    ) ?: super.buildAudioSink(ctx, enableFloatOutput, enableAudioTrackPlaybackParams)
                                 }
                             }
                         }
@@ -1743,7 +1792,7 @@ class CS3IPlayer : IPlayer {
                             // The back buffer counts towards the target bytes and exoplayer
                             // reads its length only once. On tv a 30s back buffer of a 4K remux
                             // is larger than the whole target, which leaves nothing ahead
-                            if (isLayout(PHONE or EMULATOR)) 30000 else 0,
+                            if (isLayout(PHONE or EMULATOR)) 30000 else tvBackBufferMs(context),
                             true
                         )
                         .apply {
@@ -1755,7 +1804,7 @@ class CS3IPlayer : IPlayer {
                             }
                             // The minimum may not be above the maximum, a buffer length below
                             // 50 s in the settings used to crash the player
-                            val minBufferMs = (if (isTv) TV_MIN_BUFFER_MS
+                            val minBufferMs = (if (isTv) tvMinBufferMs(context)
                             else DefaultLoadControl.DEFAULT_MIN_BUFFER_MS).coerceAtMost(maxBufferMs)
                             setBufferDurationsMs(
                                 minBufferMs,
@@ -1776,8 +1825,11 @@ class CS3IPlayer : IPlayer {
                 // Standard engine: media3's own extractors, mkv included
                 androidx.media3.extractor.DefaultExtractorsFactory()
                     .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX)
-            } else UpdatedDefaultExtractorsFactory()
-                .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX)
+            } else dolbyVisionExtractors(
+                context,
+                UpdatedDefaultExtractorsFactory()
+                    .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX)
+            )
 
         // Create an online connection with cache for all online sources
         val dataSourceFactory = if (onlineSource == null) {
@@ -1924,6 +1976,7 @@ class CS3IPlayer : IPlayer {
                 // passthrough audio, which the player shows as buffering
                 setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
             }
+            if (AudioExtras.skipSilence(context)) skipSilenceEnabled = true
             setPlayWhenReady(playWhenReady)
             seekTo(currentWindow, playbackPosition)
             // Merge video, subtitles and external audio tracks

@@ -230,6 +230,73 @@ object SettingsPlayerScreen : SearchableSettings {
                         subtitle = stringResource(R.string.dolby_vision_as_hdr10_settings_des),
                         icon = painterResource(R.drawable.ic_baseline_speed_24),
                     ),
+                    Preference.PreferenceItem.ListPreference(
+                        preference = settings.player.dolbyVision7Mode,
+                        enabled = isLayout(TV or EMULATOR),
+                        title = stringResource(R.string.dolby_vision_7_settings),
+                        subtitle = stringResource(R.string.dolby_vision_7_settings_des),
+                        icon = painterResource(R.drawable.ic_baseline_speed_24),
+                        entries = mapOf(
+                            0 to stringResource(R.string.dolby_vision_7_hdr10),
+                            1 to stringResource(R.string.dolby_vision_7_convert),
+                        )
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = settings.player.dolbyVision5To81,
+                        enabled = isLayout(TV or EMULATOR),
+                        title = stringResource(R.string.dolby_vision_5_to_81_settings),
+                        subtitle = stringResource(R.string.dolby_vision_5_to_81_settings_des),
+                        icon = painterResource(R.drawable.ic_baseline_speed_24),
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = settings.player.stripHdr10Plus,
+                        title = stringResource(R.string.strip_hdr10plus_settings),
+                        subtitle = stringResource(R.string.strip_hdr10plus_settings_des),
+                        icon = painterResource(R.drawable.ic_baseline_speed_24),
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = settings.player.stereoDownmix,
+                        title = stringResource(R.string.stereo_downmix_settings),
+                        subtitle = stringResource(R.string.stereo_downmix_settings_des),
+                        icon = painterResource(R.drawable.ic_baseline_speed_24),
+                    ),
+                    Preference.PreferenceItem.ListPreference(
+                        preference = settings.player.volumeBoostDb,
+                        title = stringResource(R.string.volume_boost_settings),
+                        subtitle = stringResource(R.string.volume_boost_settings_des),
+                        icon = painterResource(R.drawable.ic_baseline_speed_24),
+                        entries = mapOf(0 to stringResource(R.string.volume_boost_off)) +
+                                listOf(3, 6, 9, 12).associateWith { stringResource(R.string.decibel_format, it) }
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = settings.player.skipSilence,
+                        title = stringResource(R.string.skip_silence_settings),
+                        subtitle = stringResource(R.string.skip_silence_settings_des),
+                        icon = painterResource(R.drawable.ic_baseline_speed_24),
+                    ),
+                    Preference.PreferenceItem.ListPreference(
+                        preference = settings.player.backBufferSeconds,
+                        title = stringResource(R.string.back_buffer_settings),
+                        subtitle = stringResource(R.string.back_buffer_settings_des),
+                        icon = painterResource(R.drawable.ic_baseline_speed_24),
+                        entries = listOf(0, 5, 10, 30).associateWith { stringResource(R.string.seconds_format, it) }
+                    ),
+                    Preference.PreferenceItem.ListPreference(
+                        preference = settings.player.minBufferSeconds,
+                        title = stringResource(R.string.min_buffer_settings),
+                        subtitle = stringResource(R.string.min_buffer_settings_des),
+                        icon = painterResource(R.drawable.ic_baseline_speed_24),
+                        entries = mapOf(0 to stringResource(R.string.min_buffer_same)) +
+                                listOf(15, 30).associateWith { stringResource(R.string.seconds_format, it) }
+                    ),
+                    Preference.PreferenceItem.ListPreference(
+                        preference = settings.player.parallelConnections,
+                        title = stringResource(R.string.parallel_connections_settings),
+                        subtitle = stringResource(R.string.parallel_connections_settings_des),
+                        icon = painterResource(R.drawable.ic_baseline_speed_24),
+                        entries = mapOf(1 to stringResource(R.string.parallel_connections_off)) +
+                                listOf(2, 3, 4).associateWith { it.toString() }
+                    ),
                     Preference.PreferenceItem.SwitchPreference(
                         preference = settings.player.showPlaybackStats,
                         title = stringResource(R.string.show_playback_stats_settings),
