@@ -10,4 +10,9 @@
     <issue id="StringFormatInvalid">
         <ignore path="**/res/values-*/**" />
     </issue>
+
+    <!-- Code taken from NuvioTV and media3 for the Dolby Vision conversion, kept as it is -->
+    <issue id="all">
+        <ignore path="**/ui/player/dolbyvision/**" />
+    </issue>
 </lint>
