@@ -27,7 +27,7 @@ jobs:
 
     - name: Build lib-exoplayer
       run: |
-        MEDIA3_VERSION="$(grep '^media3 = ' gradle/libs.versions.toml | cut -d'"' -f2)"
+        MEDIA3_VERSION="$(grep -m1 '^media3 = ' gradle/libs.versions.toml | cut -d'"' -f2)"
         echo "media3 $MEDIA3_VERSION"
         git clone --depth 1 --branch "$MEDIA3_VERSION" https://github.com/androidx/media /tmp/media3
         cd /tmp/media3
