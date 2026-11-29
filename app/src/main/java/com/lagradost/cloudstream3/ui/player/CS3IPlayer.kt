@@ -739,7 +739,13 @@ class CS3IPlayer : IPlayer {
             val blockingMs = android.os.Debug.getRuntimeStat("art.gc.blocking-gc-time")
             if (gcCount != null) append("GC $gcCount  blocking $blocking ($blockingMs ms)\n")
             append("Memory ${(runtime.totalMemory() - runtime.freeMemory()) / 1_048_576} of ${runtime.maxMemory() / 1_048_576} MB")
-            tvPoolBytes().takeIf { it > 0 }?.let { append("  buffer pool ${it / 1_048_576} MB") }
+            tvPoolBytes().takeIf { it > 0 }?.let {
+                append("\nBuffer pool ${it / 1_048_576} MB, ")
+                append(
+                    if (OffHeapAllocations.failed) "in the heap"
+                    else "${OffHeapAllocations.mappedBytes / 1_048_576} MB outside the heap"
+                )
+            }
             if (diagnostics != null) {
                 append("\nRecorder on, problems ${PlaybackDiagnostics.problemCount}")
                 PlaybackDiagnostics.lastProblem?.let { append("\nLast: ${it.take(90)}") }
@@ -830,6 +836,60 @@ class CS3IPlayer : IPlayer {
          */
         private val tvAllocator by lazy {
             androidx.media3.exoplayer.upstream.DefaultAllocator(false, C.DEFAULT_BUFFER_SEGMENT_SIZE)
+                .apply { setAllocationFactory(OffHeapAllocations) }
+        }
+
+        /**
+         * Buffer space outside the Java heap, like NuvioTV. With the buffer in the heap the
+         * collector still has to work around a heap of 200 MB on a slow stick, out of it the
+         * heap stays small and collections stay short.
+         *
+         * Shared memory mapped in 16 MB regions and cut into allocations. A region is unmapped
+         * once none of its allocations are referenced any more.
+         */
+        private object OffHeapAllocations :
+            androidx.media3.exoplayer.upstream.DefaultAllocator.AllocationFactory {
+            private const val REGION_BYTES = 16 * 1024 * 1024
+            private var region: java.nio.ByteBuffer? = null
+            private var used = 0
+
+            @Volatile
+            var failed = false
+                private set
+
+            @Volatile
+            var mappedBytes = 0L
+                private set
+
+            @Synchronized
+            override fun create(size: Int): androidx.media3.exoplayer.upstream.Allocation? {
+                if (failed || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O_MR1) return null
+                try {
+                    var current = region
+                    if (current == null || used + size > current.capacity()) {
+                        val memory = android.os.SharedMemory.create("cs3-buffer", REGION_BYTES)
+                        // The mapping stays valid after the descriptor is closed
+                        current = try {
+                            memory.mapReadWrite()
+                        } finally {
+                            memory.close()
+                        }
+                        region = current
+                        used = 0
+                        mappedBytes += REGION_BYTES
+                    }
+                    val view = current!!.duplicate()
+                    view.position(used)
+                    view.limit(used + size)
+                    used += size
+                    return androidx.media3.exoplayer.upstream.Allocation(view.slice(), 0)
+                } catch (t: Throwable) {
+                    // Java arrays from now on
+                    Log.e(TAG, "Off-heap buffer unavailable", t)
+                    failed = true
+                    return null
+                }
+            }
         }
         private var tvAllocatorCallbacks = false
 

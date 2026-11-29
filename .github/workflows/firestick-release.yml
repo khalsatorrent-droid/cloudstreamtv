@@ -11,7 +11,7 @@ name: Firestick Release
 
 on:
   push:
-    branches: [ master, 'claude/**' ]
+    branches: [ master ]
     paths-ignore:
       - '*.md'
       - '*.json'
