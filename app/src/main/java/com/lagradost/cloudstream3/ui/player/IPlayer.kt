@@ -98,6 +98,9 @@ data class ResizedEvent(
 /** Event when the decoder gets a video format that reports its frame rate, used for frame rate matching */
 data class FrameRateEvent(
     val frameRate: Float,
+    /** Size of the video, 0 when unknown, for "Match resolution" */
+    val width: Int = 0,
+    val height: Int = 0,
     override val source: PlayerEventSource = PlayerEventSource.Player,
 ) : PlayerEvent()
 

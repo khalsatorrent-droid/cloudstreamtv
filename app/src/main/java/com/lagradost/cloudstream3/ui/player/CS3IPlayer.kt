@@ -116,6 +116,8 @@ import com.lagradost.cloudstream3.utils.WIDEVINE_DRM_UUID
 import com.lagradost.cloudstream3.utils.videoskip.VideoSkipStamp
 import com.lagradost.cloudstream4.AppSettings
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import org.chromium.net.CronetEngine
@@ -150,6 +152,19 @@ class CS3IPlayer : IPlayer {
     /** Which file is playing, for [measuredFrameRates] */
     @Volatile
     private var frameRateKey: String? = null
+
+    /** Size of the playing video, for "Match resolution" */
+    @Volatile
+    private var videoWidth = 0
+
+    @Volatile
+    private var videoHeight = 0
+
+    /** Files whose display mode was set before playback, so a reload does not probe again */
+    private val preflighted = HashSet<String>()
+
+    /** The probe before playback, see [loadExo] */
+    private var preflightJob: kotlinx.coroutines.Job? = null
 
     /** Video decoder in use, for the playback stats */
     @Volatile
@@ -320,6 +335,8 @@ class CS3IPlayer : IPlayer {
         isPlaying = autoPlay ?: isPlaying
 
         // release the current exoplayer and cache
+        preflightJob?.cancel()
+        preflightJob = null
         releasePlayer()
 
         if (link != null) {
@@ -636,6 +653,8 @@ class CS3IPlayer : IPlayer {
     }
 
     private fun releasePlayer(saveTime: Boolean = true) {
+        preflightJob?.cancel()
+        preflightJob = null
         Log.i(TAG, "releasePlayer")
         eventLooperIndex += 1
         if (saveTime)
@@ -809,6 +828,7 @@ class CS3IPlayer : IPlayer {
         private const val CRONET_TIMEOUT_MS = 15_000
         private const val TV_READ_BUFFER_BYTES = 512 * 1024
         private const val DISPLAY_SETTLE_MS = 700L
+        private const val PREFLIGHT_TIMEOUT_MS = 6000L
         private const val DISPLAY_SWITCH_TIMEOUT_MS = 4000L
         private const val MAX_AUTOMATIC_TARGET_BUFFER_BYTES = 400L * 1024L * 1024L
         private const val TV_HEAP_RESERVE_BYTES = 176L * 1024L * 1024L
@@ -1892,7 +1912,7 @@ class CS3IPlayer : IPlayer {
                 // Remembered per file: re-reading the stated rate later (another audio track,
                 // a reload) must not send the TV back to the wrong rate
                 rateKey?.let { synchronized(measuredFrameRates) { measuredFrameRates[it] = fps } }
-                event(FrameRateEvent(fps))
+                event(FrameRateEvent(fps, videoWidth, videoHeight))
             }
         } else null
 
@@ -1918,7 +1938,96 @@ class CS3IPlayer : IPlayer {
         }
     }
 
+    /**
+     * Like NuvioTV, with Match frame rate on the TV switches before playback: the file's frame
+     * rate and size are read first (a second or two), the display changes mode while the
+     * loading screen shows, and only then does the player start. Switching after the player
+     * started blanked the picture and reset the HDMI sound at the start of the video.
+     *
+     * When the file does not state its rate (some mkv), playback starts at once and the rate
+     * measured while buffering switches the TV as before.
+     */
     private fun loadExo(
+        context: Context,
+        mediaSlices: List<MediaItemSlice>,
+        subSources: List<SingleSampleMediaSource>,
+        audioSources: List<MediaSource> = emptyList(),
+        onlineSource: HttpDataSource.Factory? = null,
+    ) {
+        preflightJob?.cancel()
+        preflightJob = null
+        val activity = FrameRateMatcher.boundActivity()
+        val slice = mediaSlices.singleOrNull()
+        val key = frameRateKey
+        if (activity == null || slice == null || slice.drm != null || key == null ||
+            isLayout(PHONE) || useStandardEngine(context) || !FrameRateMatcher.isEnabled(context) ||
+            !preflighted.add(key)
+        ) {
+            return loadExoNow(context, mediaSlices, subSources, audioSources, onlineSource)
+        }
+        preflightJob = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+            val started = android.os.SystemClock.elapsedRealtime()
+            val known = synchronized(measuredFrameRates) { measuredFrameRates[key] }
+            val format = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                probeVideoFormat(context, slice.mediaItem, onlineSource)
+            }
+            if (!isActive) return@launch
+            val fps = known ?: format?.frameRate?.takeIf { it > 0f }
+            val width = format?.width?.takeIf { it > 0 } ?: 0
+            val height = format?.height?.takeIf { it > 0 } ?: 0
+            if (width > 0 && height > 0) {
+                videoWidth = width
+                videoHeight = height
+            }
+            Log.i(
+                TAG,
+                "Preflight ${android.os.SystemClock.elapsedRealtime() - started} ms: " +
+                        "${fps ?: "?"} fps ${width}x$height"
+            )
+            if (fps != null || (width > 0 && FrameRateMatcher.matchesResolution(context))) {
+                if (FrameRateMatcher.onVideoFrameRate(activity, fps ?: 0f, width, height)) {
+                    FrameRateMatcher.awaitSwitch(activity)
+                }
+            }
+            if (!isActive) return@launch
+            preflightJob = null
+            loadExoNow(context, mediaSlices, subSources, audioSources, onlineSource)
+        }
+    }
+
+    /** Reads the video format of [mediaItem] without playing it, null when it takes too long */
+    private fun probeVideoFormat(
+        context: Context,
+        mediaItem: MediaItem,
+        onlineSource: HttpDataSource.Factory?
+    ): Format? {
+        return try {
+            val dataSource: androidx.media3.datasource.DataSource.Factory =
+                onlineSource ?: DefaultDataSource.Factory(context)
+            val factory = DefaultMediaSourceFactory(
+                dataSource,
+                UpdatedDefaultExtractorsFactory()
+                    .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX)
+            )
+            androidx.media3.exoplayer.MetadataRetriever.Builder(context, mediaItem)
+                .setMediaSourceFactory(factory)
+                .build()
+                .use { retriever ->
+                    val groups = retriever.retrieveTrackGroups()
+                        .get(PREFLIGHT_TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    (0 until groups.length).asSequence()
+                        .map { groups[it] }
+                        .filter { it.type == C.TRACK_TYPE_VIDEO && it.length > 0 }
+                        .map { it.getFormat(0) }
+                        .firstOrNull()
+                }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Preflight probe failed: $t")
+            null
+        }
+    }
+
+    private fun loadExoNow(
         context: Context,
         mediaSlices: List<MediaItemSlice>,
         subSources: List<SingleSampleMediaSource>,
@@ -2563,8 +2672,12 @@ class CS3IPlayer : IPlayer {
             // else the TV went back to e.g. 24.000 Hz for 23.976 fps video
             val measured = frameRateKey?.let { synchronized(measuredFrameRates) { measuredFrameRates[it] } }
             val rate = measured ?: format.frameRate
+            if (format.width > 0 && format.height > 0) {
+                videoWidth = format.width
+                videoHeight = format.height
+            }
             if (rate > 0f) {
-                event(FrameRateEvent(rate))
+                event(FrameRateEvent(rate, format.width.coerceAtLeast(0), format.height.coerceAtLeast(0)))
             }
             event(TracksChangedEvent())
         }

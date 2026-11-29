@@ -245,6 +245,8 @@ class PlayerView @JvmOverloads constructor(
 
     /** "Show playback stats": a small text in the top left corner, updated every second */
     private fun setupPlaybackStats() {
+        // For the display switch before playback
+        FrameRateMatcher.bind(context.getActivity())
         statsHandler.removeCallbacks(statsUpdater)
         statsView?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
         statsView = null
@@ -867,7 +869,7 @@ class PlayerView @JvmOverloads constructor(
             }
             is FrameRateEvent -> {
                 val activity = context.getActivity()
-                if (FrameRateMatcher.onVideoFrameRate(activity, event.frameRate) && activity != null) {
+                if (FrameRateMatcher.onVideoFrameRate(activity, event.frameRate, event.width, event.height) && activity != null) {
                     // Like NuvioTV: the switch happens behind a black loading screen, so the
                     // TV's blank looks like part of loading instead of a flash after the picture
                     val cover = showDisplaySwitchCover()

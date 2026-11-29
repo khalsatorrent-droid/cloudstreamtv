@@ -177,6 +177,7 @@ class PlayerPreferences(preferences: PreferenceStore) {
     val softwareDecoding = preferences.getInt("software_decoding_key2", -1)
     // 0 off (default, like NuvioTV), 1 on start, 2 on start and stop. See FrameRateMatcher
     val matchFrameRateMode = preferences.getInt("match_frame_rate_mode_key", 0)
+    val matchResolution = preferences.getBoolean("match_resolution_key", false)
     val tunneledPlayback = preferences.getBoolean("tunneled_playback_key", true)
     val showPlaybackStats = preferences.getBoolean("show_playback_stats_key", false)
     val dolbyVisionAsHdr10 = preferences.getBoolean("dolby_vision_as_hdr10_key", false)
