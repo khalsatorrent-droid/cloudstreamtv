@@ -108,4 +108,27 @@ class FrameRateMatcherTest {
         assertNull(FrameRateMatcher.pickMode(all, m60, Float.NaN))
         assertNull(FrameRateMatcher.pickMode(all, m60, 1000f))
     }
+    @Test
+    fun resolution_matching_takes_1080p_for_1080p_film() {
+        assertEquals(hd24, FrameRateMatcher.pickMode(all, m60, 24.0f, 1920, 1080, matchResolution = true))
+    }
+
+    @Test
+    fun resolution_matching_keeps_4k_for_4k_film() {
+        assertEquals(m23, FrameRateMatcher.pickMode(all, m60, 23.976f, 3840, 2160, matchResolution = true))
+        assertNull(FrameRateMatcher.pickMode(all, m23, 23.976f, 3840, 2160, matchResolution = true))
+    }
+
+    @Test
+    fun resolution_matching_never_goes_below_720p() {
+        val sd = mode(11, 60.0f, 720, 480)
+        // An exact rate wins over a smaller size, and 480p is never used
+        assertEquals(m29, FrameRateMatcher.pickMode(all + sd, m60, 29.97f, 640, 360, matchResolution = true))
+        assertEquals(hd60, FrameRateMatcher.pickMode(listOf(m60, hd60, sd), m60, 30f, 640, 360, matchResolution = true))
+    }
+
+    @Test
+    fun resolution_matching_without_frame_rate_keeps_the_refresh_rate() {
+        assertEquals(hd60, FrameRateMatcher.pickMode(all, m60, -1f, 1920, 1080, matchResolution = true))
+    }
 }

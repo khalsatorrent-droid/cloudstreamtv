@@ -27,8 +27,11 @@ internal data class DisplayModeInfo(
  * content is not shown with 3:2 pulldown judder on a 60 Hz output. This is what Fire TV calls
  * "Match original frame rate", and the system setting only applies to the built in apps.
  *
- * Only the refresh rate is changed, the resolution stays as the user picked it, to avoid
- * flipping between 1080p and 4K.
+ * Only the refresh rate is changed unless "Match resolution" is on, then the TV also takes the
+ * smallest resolution that holds the video (never below 720p), like NuvioTV.
+ *
+ * Like NuvioTV the switch happens before playback when the frame rate can be read from the file
+ * ([CS3IPlayer] preflight), so the TV changes mode before any picture or sound has started.
  */
 object FrameRateMatcher {
     private const val TAG = "FrameRateMatcher"
@@ -96,9 +99,16 @@ object FrameRateMatcher {
     internal fun pickMode(
         modes: List<DisplayModeInfo>,
         current: DisplayModeInfo,
-        videoFps: Float
+        videoFps: Float,
+        videoWidth: Int = 0,
+        videoHeight: Int = 0,
+        matchResolution: Boolean = false,
     ): DisplayModeInfo? {
-        if (!videoFps.isFinite() || videoFps !in MIN_VIDEO_FPS..MAX_VIDEO_FPS) return null
+        val validFps = videoFps.isFinite() && videoFps in MIN_VIDEO_FPS..MAX_VIDEO_FPS
+        if (matchResolution && videoWidth > 0 && videoHeight > 0) {
+            return pickModeWithResolution(modes, current, videoFps, validFps, videoWidth, videoHeight)
+        }
+        if (!validFps) return null
         val currentFit = fit(current.refreshRate, videoFps)
         if (currentFit != null && currentFit.second <= EXACT_RATIO_ERROR) return null
 
@@ -116,6 +126,71 @@ object FrameRateMatcher {
         if (currentFit != null && bestFit.second > EXACT_RATIO_ERROR) return null
         if (best.id == current.id) return null
         return best
+    }
+
+    /** Never below 720p when the TV offers 720p or more, like NuvioTV */
+    private const val MIN_RESOLUTION_SHORT_SIDE = 720
+
+    private fun longSide(mode: DisplayModeInfo) = maxOf(mode.width, mode.height)
+    private fun shortSide(mode: DisplayModeInfo) = minOf(mode.width, mode.height)
+
+    /**
+     * The modes by size, smallest first, of the sizes that hold the whole video. If none does,
+     * only the largest size.
+     */
+    internal fun resolutionGroups(
+        modes: List<DisplayModeInfo>,
+        videoWidth: Int,
+        videoHeight: Int
+    ): List<List<DisplayModeInfo>> {
+        if (modes.isEmpty()) return emptyList()
+        val videoLong = maxOf(videoWidth, videoHeight)
+        val videoShort = minOf(videoWidth, videoHeight)
+        val eligible = modes.filter { shortSide(it) >= MIN_RESOLUTION_SHORT_SIDE }.ifEmpty { modes }
+        fun area(mode: DisplayModeInfo) = longSide(mode).toLong() * shortSide(mode)
+        val fitting = eligible.filter { longSide(it) >= videoLong && shortSide(it) >= videoShort }
+        if (fitting.isNotEmpty()) {
+            return fitting.groupBy { area(it) }.toSortedMap().values.toList()
+        }
+        val maxArea = eligible.maxOf { area(it) }
+        return listOf(eligible.filter { area(it) == maxArea })
+    }
+
+    private fun pickModeWithResolution(
+        modes: List<DisplayModeInfo>,
+        current: DisplayModeInfo,
+        videoFps: Float,
+        validFps: Boolean,
+        videoWidth: Int,
+        videoHeight: Int,
+    ): DisplayModeInfo? {
+        val groups = resolutionGroups(modes, videoWidth, videoHeight)
+        if (groups.isEmpty()) return null
+        fun best(group: List<DisplayModeInfo>, exactOnly: Boolean): DisplayModeInfo? {
+            if (!validFps) return null
+            return group
+                .mapNotNull { mode -> fit(mode.refreshRate, videoFps)?.let { mode to it } }
+                .filter { !exactOnly || it.second.second <= EXACT_RATIO_ERROR }
+                // The current mode first among equals, a switch blanks the screen
+                .minWithOrNull(
+                    compareBy(
+                        { it.second.second > EXACT_RATIO_ERROR },
+                        { it.second.first },
+                        { it.second.second },
+                        { it.first.id != current.id })
+                )?.first
+        }
+        // Frame rate first: the smallest size that shows the rate exactly, then nearly
+        val picked = groups.firstNotNullOfOrNull { best(it, exactOnly = true) }
+            ?: groups.firstNotNullOfOrNull { best(it, exactOnly = false) }
+            // No rate fits: the right size at the refresh rate closest to the current one
+            ?: groups.first().minWithOrNull(
+                compareBy(
+                    { abs(it.refreshRate - current.refreshRate) },
+                    { it.id != current.id })
+            )
+            ?: return null
+        return picked.takeIf { it.id != current.id }
     }
 
     private fun Display.Mode.toInfo() = DisplayModeInfo(
@@ -137,6 +212,20 @@ object FrameRateMatcher {
 
     fun isEnabled(context: Context): Boolean = mode(context) != MODE_OFF
 
+    fun matchesResolution(context: Context): Boolean = isEnabled(context) &&
+            PreferenceManager.getDefaultSharedPreferences(context)
+                .getBoolean(context.getString(R.string.match_resolution_key), false)
+
+    /** The player's activity, for the switch before playback. Weak, the player outlives it */
+    @Volatile
+    private var boundActivity: java.lang.ref.WeakReference<Activity>? = null
+
+    fun bind(activity: Activity?) {
+        boundActivity = activity?.let { java.lang.ref.WeakReference(it) }
+    }
+
+    fun boundActivity(): Activity? = boundActivity?.get()?.takeUnless { it.isFinishing || it.isDestroyed }
+
     @Suppress("DEPRECATION")
     private fun Activity.currentDisplay(): Display? {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display
@@ -147,12 +236,24 @@ object FrameRateMatcher {
      * Call when the frame rate of the playing video is known, on the main thread.
      * Returns true when the display is switching, the screen then goes black for a moment.
      */
-    fun onVideoFrameRate(activity: Activity?, frameRate: Float): Boolean {
+    fun onVideoFrameRate(
+        activity: Activity?,
+        frameRate: Float,
+        videoWidth: Int = 0,
+        videoHeight: Int = 0
+    ): Boolean {
         if (activity == null || !isEnabled(activity)) return false
         try {
             val display = activity.currentDisplay() ?: return false
             val modes = display.supportedModes.map { it.toInfo() }
-            val picked = pickMode(modes, display.mode.toInfo(), frameRate) ?: return false
+            val picked = pickMode(
+                modes,
+                display.mode.toInfo(),
+                frameRate,
+                videoWidth,
+                videoHeight,
+                matchesResolution(activity)
+            ) ?: return false
 
             val window = activity.window
             val params = window.attributes
@@ -160,8 +261,8 @@ object FrameRateMatcher {
 
             Log.i(
                 TAG,
-                "Video ${frameRate}fps on ${display.mode.refreshRate}Hz, " +
-                        "switching to mode ${picked.id} (${picked.refreshRate}Hz)"
+                "Video ${frameRate}fps ${videoWidth}x$videoHeight on ${display.mode.refreshRate}Hz, " +
+                        "switching to mode ${picked.id} (${picked.width}x${picked.height} ${picked.refreshRate}Hz)"
             )
             params.preferredDisplayModeId = picked.id
             window.attributes = params
@@ -172,6 +273,29 @@ object FrameRateMatcher {
             Log.e(TAG, "Failed to match frame rate", t)
             return false
         }
+    }
+
+    /**
+     * Waits until the display has taken the mode asked for (or [timeoutMs] passed), then a
+     * moment more for the TV to lock onto the signal. For the switch before playback.
+     */
+    suspend fun awaitSwitch(activity: Activity, timeoutMs: Long = 4000L, settleMs: Long = 700L) {
+        val target = activeModeId
+        val start = android.os.SystemClock.elapsedRealtime()
+        var stable = 0
+        while (android.os.SystemClock.elapsedRealtime() - start < timeoutMs) {
+            val current = try {
+                activity.currentDisplay()?.mode?.modeId
+            } catch (_: Throwable) {
+                null
+            } ?: break
+            if (current == target) {
+                // Two looks in a row, some TVs report the mode before the picture is back
+                if (++stable >= 2) break
+            } else stable = 0
+            kotlinx.coroutines.delay(60)
+        }
+        kotlinx.coroutines.delay(settleMs)
     }
 
     /**

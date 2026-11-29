@@ -375,6 +375,8 @@
     <string name="pref_category_android_tv">Android TV</string>
     <string name="match_frame_rate_settings">Match frame rate</string>
     <string name="tunneled_playback_settings">Tunneled playback</string>
+    <string name="match_resolution_settings">Match resolution</string>
+    <string name="match_resolution_settings_des">With Match frame rate on, also switch the TV to the resolution of the video (never below 720p), like NuvioTV. Off keeps the resolution you picked</string>
     <string name="show_playback_stats_settings">Show playback stats</string>
     <string name="dolby_vision_as_hdr10_settings">Play Dolby Vision as HDR10</string>
     <string name="standard_engine_settings">Standard playback engine</string>

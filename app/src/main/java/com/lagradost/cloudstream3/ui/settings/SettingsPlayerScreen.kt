@@ -203,6 +203,13 @@ object SettingsPlayerScreen : SearchableSettings {
                         )
                     ),
                     Preference.PreferenceItem.SwitchPreference(
+                        preference = settings.player.matchResolution,
+                        enabled = isLayout(TV or EMULATOR),
+                        title = stringResource(R.string.match_resolution_settings),
+                        subtitle = stringResource(R.string.match_resolution_settings_des),
+                        icon = painterResource(R.drawable.ic_baseline_speed_24),
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
                         preference = settings.player.tunneledPlayback,
                         enabled = isLayout(TV or EMULATOR),
                         title = stringResource(R.string.tunneled_playback_settings),

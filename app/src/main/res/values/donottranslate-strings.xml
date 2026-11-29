@@ -94,6 +94,7 @@
     <string name="software_decoding_key">software_decoding_key2</string>
     <string name="match_frame_rate_key">match_frame_rate_key</string>
     <string name="match_frame_rate_mode_key">match_frame_rate_mode_key</string>
+    <string name="match_resolution_key">match_resolution_key</string>
     <string name="tunneled_playback_key">tunneled_playback_key</string>
     <string name="show_playback_stats_key">show_playback_stats_key</string>
     <string name="dolby_vision_as_hdr10_key">dolby_vision_as_hdr10_key</string>
