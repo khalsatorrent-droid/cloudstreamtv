@@ -901,7 +901,11 @@ class CS3IPlayer : IPlayer {
         }
         private const val DISPLAY_SWITCH_TIMEOUT_MS = 4000L
         private const val MAX_AUTOMATIC_TARGET_BUFFER_BYTES = 400L * 1024L * 1024L
-        private const val TV_HEAP_RESERVE_BYTES = 176L * 1024L * 1024L
+        // Fire TV 4K sticks have 2 GB of RAM and the buffer is off-heap (see OffHeapAllocations):
+        // keep less of the heap for the rest of the app and give the read-ahead a bigger share
+        private val TV_HEAP_RESERVE_BYTES = if (DeviceProfile.isFireTv) 128L * 1024L * 1024L else 176L * 1024L * 1024L
+        private val TV_BUFFER_NUM = if (DeviceProfile.isFireTv) 1L else 2L
+        private val TV_BUFFER_DEN = if (DeviceProfile.isFireTv) 2L else 5L
 
         /** Playback thread for TV, shared by every player and kept for the life of the app */
         private val tvPlaybackThread by lazy {
@@ -1070,11 +1074,11 @@ class CS3IPlayer : IPlayer {
         private fun automaticTargetBufferBytes(): Int {
             val maxHeap = Runtime.getRuntime().maxMemory()
             if (!isLayout(PHONE)) {
-                // TV: the read ahead is what rides out a slow moment of the server or Wi-Fi, so
-                // it gets 40% of the heap (about 150 MB of 384 MB: 45 s of a 25 GB film at
-                // 28 Mbps, 13 s of an 80 GB remux). More ran the app short of memory, so the
-                // rest of the app always keeps at least 176 MB
-                return (maxHeap * 2 / 5)
+                // TV: the read ahead is what rides out a slow moment of the server or Wi-Fi. On a
+                // Fire TV 4K stick it gets half of the heap (the buffer is off-heap, the rest of
+                // the app keeps 128 MB); elsewhere 40% and 176 MB are kept free. More ran the app
+                // short of memory before the off-heap buffers.
+                return (maxHeap * TV_BUFFER_NUM / TV_BUFFER_DEN)
                     .coerceAtMost(MAX_AUTOMATIC_TARGET_BUFFER_BYTES)
                     .coerceAtMost(maxHeap - TV_HEAP_RESERVE_BYTES)
                     // A small heap still gets a quarter of it
