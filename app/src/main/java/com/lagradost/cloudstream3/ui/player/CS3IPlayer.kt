@@ -74,6 +74,7 @@ import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.trackselection.TrackSelector
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.ui.SubtitleView
 import androidx.preference.PreferenceManager
 import com.lagradost.cloudstream3.APIHolder.getApiFromNameNull
@@ -115,6 +116,7 @@ import com.lagradost.cloudstream3.utils.SubtitleHelper.fromTagToLanguageName
 import com.lagradost.cloudstream3.utils.WIDEVINE_DRM_UUID
 import com.lagradost.cloudstream3.utils.videoskip.VideoSkipStamp
 import com.lagradost.cloudstream4.AppSettings
+import com.lagradost.cloudstream4.SoftwareDecoding
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -146,6 +148,10 @@ const val toleranceAfterUs = 300_000L
 @OptIn(UnstableApi::class)
 class CS3IPlayer : IPlayer {
     private var playerListener: Player.Listener? = null
+
+    /** libass for ASS/SSA subtitles, null if disabled */
+    private var assSupport: LibassSubtitleSupport? = null
+
     private var isPlaying = false
     private var exoPlayer: ExoPlayer? = null
 
@@ -205,6 +211,9 @@ class CS3IPlayer : IPlayer {
     private var currentLink: ExtractorLink? = null
     private var currentDownloadedFile: ExtractorUri? = null
     private var hasUsedFirstRender = false
+
+    /** Loads the previews of the current link, once it plays */
+    private var pendingPreview: (() -> Unit)? = null
 
     private var currentWindow: Int = 0
     private var playbackPosition: Long = 0
@@ -291,8 +300,18 @@ class CS3IPlayer : IPlayer {
         return this.replace(Regex("""^\d+:"""), "")
     }
 
-    fun initSubtitles(subView: SubtitleView?, subHolder: FrameLayout?, style: SaveCaptionStyle?) {
+    fun initSubtitles(
+        subView: SubtitleView?,
+        subHolder: FrameLayout?,
+        style: SaveCaptionStyle?,
+        playerView: androidx.media3.ui.PlayerView? = null
+    ) {
         subtitleHelper.initSubtitles(subView, subHolder, style)
+        if (playerView != null) {
+            subtitleHelper.exoPlayerView = playerView
+            // The player might already exist, move the ASS overlay to the new view
+            assSupport?.attachOverlay(playerView)
+        }
     }
 
     override fun getPreview(fraction: Float): Bitmap? {
@@ -339,11 +358,17 @@ class CS3IPlayer : IPlayer {
         preflightJob = null
         releasePlayer()
 
+        pendingPreview = null
         if (link != null) {
             // only video support atm
             (imageGenerator as? PreviewGenerator)?.let { gen ->
                 if (preview) {
-                    gen.load(link, sameEpisode)
+                    // Load the previews once the link plays. On a host that doesn't answer, the
+                    // preview's MediaMetadataRetriever waits in setDataSource, holding a binder
+                    // thread of the media server and one of the app until they run out.
+                    // Another episode's previews go now, this episode's stay until then.
+                    if (!sameEpisode) gen.clear(false)
+                    pendingPreview = { gen.load(link, sameEpisode) }
                 } else {
                     gen.clear(sameEpisode)
                 }
@@ -680,9 +705,13 @@ class CS3IPlayer : IPlayer {
                 removeListener(it)
                 playerListener = null
             }
+            // LiveHelper's map holds the player through its listener, so it is never freed otherwise
+            LiveHelper.unregisterPlayer(this)
             stop()
             release()
         }
+        assSupport?.release()
+        assSupport = null
         //simpleCache?.release()
 
         exoPlayer = null
@@ -718,6 +747,7 @@ class CS3IPlayer : IPlayer {
     }
 
     override fun release() {
+        pendingPreview = null
         imageGenerator.release()
         releasePlayer()
     }
@@ -1335,7 +1365,7 @@ class CS3IPlayer : IPlayer {
                 .getBoolean(context.getString(R.string.tunneled_playback_key), true)
         }
 
-        private fun getTrackSelector(context: Context, maxVideoHeight: Int?): TrackSelector {
+        private fun getTrackSelector(context: Context, maxVideoHeight: Int?, tunnelingEnabled: Boolean): TrackSelector {
             val trackSelector = DefaultTrackSelector(context)
             trackSelector.parameters = trackSelector.buildUponParameters()
                 // This will not force higher quality videos to fail
@@ -1500,7 +1530,9 @@ class CS3IPlayer : IPlayer {
                             if (lastTimeStamp.skipToNextEpisode) {
                                 handleEvent(CSPlayerEvent.NextEpisode, source)
                             } else {
-                                seekTo(lastTimeStamp.timestamp.endMs + 1L)
+                                // A small margin past the end so the last frames
+                                // of the skipped section are not shown
+                                seekTo(lastTimeStamp.timestamp.endMs + SKIP_CHAPTER_END_MARGIN_MS)
                             }
                             event(TimestampSkippedEvent(timestamp = lastTimeStamp, source = source))
                         }
@@ -1564,6 +1596,7 @@ class CS3IPlayer : IPlayer {
          * Does not work if trackSelector is defined.
          **/
         maxVideoHeight: Int? = null,
+        tunnelingEnabled : Boolean,
         /** External audio tracks to merge with the video */
         audioSources: List<MediaSource> = emptyList()
     ): ExoPlayer {
@@ -1572,6 +1605,11 @@ class CS3IPlayer : IPlayer {
         } else {
             if (cacheSize > Int.MAX_VALUE) Int.MAX_VALUE else cacheSize.toInt()
         }
+        // One libass instance per player
+        assSupport?.release()
+        val libass = LibassSubtitleSupport.createIfEnabled(context)
+        assSupport = libass
+
         val exoPlayerBuilder =
             ExoPlayer.Builder(context)
                 .apply {
@@ -1596,58 +1634,64 @@ class CS3IPlayer : IPlayer {
                         .build()
                 )
                 .setRenderersFactory { eventHandler, videoRendererEventListener, audioRendererEventListener, _, metadataRendererOutput ->
-                    val settingsManager = PreferenceManager.getDefaultSharedPreferences(context)
-                    val current = settingsManager.getInt(
-                        context.getString(R.string.software_decoding_key),
-                        -1
-                    )
-                    // -1 = automatic
-                    // We do not want tv to have software video decoding, because of crashes.
-                    // Software audio is cheap, and without it tracks the device has no codec for
-                    // (DTS, TrueHD) are silent, so automatic on tv means HW+ (4)
-                    val isAutomaticTv = current !in 0..4 && !isLayout(PHONE or EMULATOR)
-                    val isAudioOnly = current == 3 || current == 4 || isAutomaticTv
-                    val (isSoftwareDecodingEnabled, isSoftwareDecodingPreferred) = when (current) {
-                        0 -> true to false // HW+SW, aka on but prefer hw
-                        2 -> true to true // SW+HW, aka on but prefer sw
-                        1 -> false to false // HW, aka off
-                        3 -> true to true // HW+ but prefer sw audio
-                        4 -> true to false // HW+ but prefer hw audio
-                        else -> true to false
-                    }
+                    val settings = AppSettings(context)
 
                     // Only create the compressor when the setting is actually enabled.
                     // When it's off, `compressor` stays null and nothing about the audio
-                    // pipeline is touched — same behaviour as before this feature existed.
-                    val isCompressorEnabled = settingsManager.getBoolean(
-                        context.getString(R.string.compressor_enabled_key),
-                        false
-                    )
-                    compressor =
-                        if (isCompressorEnabled) DynamicRangeCompressor().apply { restoreSavedSettings() } else null
+                    // pipeline is touched — same behavior as before this feature existed.
+                    val isCompressorEnabled = settings.player.compressorEnabled.get()
+                    compressor = if (isCompressorEnabled) {
+                        DynamicRangeCompressor().apply { restoreSavedSettings() }
+                    } else {
+                        null
+                    }
+
+                    val audioDecoding = when (settings.player.audioSoftwareDecoding.get()) {
+                        SoftwareDecoding.Automatic -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                        SoftwareDecoding.Hardware -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+                        SoftwareDecoding.HardwareThenSoftware -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                        SoftwareDecoding.SoftwareThenHardware -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                    }
+
+                    val videoDecoding = when (settings.player.videoSoftwareDecoding.get()) {
+                        SoftwareDecoding.Automatic ->
+                            // We do not want TV to have software decoding, because of crashes
+                            if (isLayout(PHONE or EMULATOR)) {
+                                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                            } else {
+                                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+                            }
+
+                        SoftwareDecoding.Hardware -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+                        SoftwareDecoding.HardwareThenSoftware -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                        SoftwareDecoding.SoftwareThenHardware -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                    }
 
                     val audioProcessors = AudioExtras.processors(context)
                     val forcePcm = AudioExtras.forcePcm(context)
                     val factory =
-                        if (isAudioOnly) {
-                            FixedNextRenderersFactoryWithoutVideo(context, compressor, audioProcessors, forcePcm).apply {
-                                setEnableDecoderFallback(true)
-                                setExtensionRendererMode(
-                                    if (isSoftwareDecodingPreferred)
-                                        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-                                    else
-                                        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
-                                )
-                            }
-                        } else if (isSoftwareDecodingEnabled) {
-                            FixedNextRenderersFactory(context, compressor, audioProcessors, forcePcm).apply {
-                                setEnableDecoderFallback(true)
-                                setExtensionRendererMode(
-                                    if (isSoftwareDecodingPreferred)
-                                        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-                                    else
-                                        DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
-                                )
+                        if (videoDecoding != DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF || audioDecoding != DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF) {
+                            if (videoDecoding == DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF) {
+                                // audio only: no video renderer, but keep the audio extras
+                                FixedNextRenderersFactoryWithoutVideo(context, compressor, audioProcessors, forcePcm).apply {
+                                    setEnableDecoderFallback(true)
+                                    setExtensionRendererMode(
+                                        if (audioDecoding == DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+                                            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                                        else
+                                            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                                    )
+                                }
+                            } else {
+                                FixedNextRenderersFactory(context, compressor, audioProcessors, forcePcm).apply {
+                                    setEnableDecoderFallback(true)
+                                    setExtensionRendererMode(
+                                        if (videoDecoding == DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+                                            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                                        else
+                                            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                                    )
+                                }
                             }
                         } else {
                             val activeCompressor = compressor
@@ -1656,7 +1700,7 @@ class CS3IPlayer : IPlayer {
                                 DefaultRenderersFactory(context)
                             } else {
                                 object : DefaultRenderersFactory(context) {
-                                    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+                                    @OptIn(UnstableApi::class)
                                     override fun buildAudioSink(
                                         ctx: Context,
                                         enableFloatOutput: Boolean,
@@ -1739,7 +1783,7 @@ class CS3IPlayer : IPlayer {
                     ).map {
                         if (it is TextRenderer) {
                             CustomDecoder.subtitleOffset = subtitleOffset
-                            val decoder = CustomSubtitleDecoderFactory()
+                            val decoder = CustomSubtitleDecoderFactory(libass)
 
                             // @OptIn(ExperimentalApi::class)
                             val currentTextRenderer = TextRenderer(
@@ -1758,12 +1802,17 @@ class CS3IPlayer : IPlayer {
                             currentTextRenderer
                         } else
                             it
+                    }.let { renderers ->
+                        // libass needs the playback position for animations
+                        val timeRenderer = libass?.timeRenderer
+                        if (timeRenderer != null) renderers + timeRenderer else renderers
                     }.toTypedArray()
                 }
                 .setTrackSelector(
                     trackSelector ?: getTrackSelector(
-                        context,
-                        maxVideoHeight
+                        context = context,
+                        maxVideoHeight = maxVideoHeight,
+                        tunnelingEnabled = tunnelingEnabled
                     )
                 )
                 // Allows any seeking to be +- 0.3s to allow for faster seeking
@@ -1829,6 +1878,7 @@ class CS3IPlayer : IPlayer {
                 context,
                 UpdatedDefaultExtractorsFactory()
                     .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX)
+                    .also { it.assSupport = libass }
             )
 
         // Create an online connection with cache for all online sources
@@ -1852,6 +1902,12 @@ class CS3IPlayer : IPlayer {
             DefaultMediaSourceFactory(dataSourceFactory, extractorFactor)
         } else {
             DefaultMediaSourceFactory(context, extractorFactor)
+        }
+        if (libass != null) {
+            // Embedded MKV ASS tracks are drawn by libass instead of being converted to cues
+            defaultMediaSourceFactory.setSubtitleParserFactory(
+                libass.wrapParserFactory(DefaultSubtitleParserFactory())
+            )
         }
 
         // If there is only one item then treat it as normal, if multiple: concatenate the items.
@@ -1977,6 +2033,9 @@ class CS3IPlayer : IPlayer {
                 setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
             }
             if (AudioExtras.skipSilence(context)) skipSilenceEnabled = true
+            // Must be attached before setMediaSource
+            libass?.attach(this)
+            libass?.attachOverlay(subtitleHelper.exoPlayerView)
             setPlayWhenReady(playWhenReady)
             seekTo(currentWindow, playbackPosition)
             // Merge video, subtitles and external audio tracks
@@ -2094,7 +2153,7 @@ class CS3IPlayer : IPlayer {
             Int.MAX_VALUE
         )
         val settings = AppSettings(context)
-
+        val tunnelingEnabled = settings.player.tunneledPlayback.get()
         try {
             hasUsedFirstRender = false
 
@@ -2120,6 +2179,7 @@ class CS3IPlayer : IPlayer {
                 maxVideoHeight = maxVideoHeight,
                 audioSources = audioSources,
                 onlineSource = onlineSource,
+                tunnelingEnabled = tunnelingEnabled
             )
 
             event(PlayerAttachedEvent(exoPlayer))
@@ -2250,12 +2310,13 @@ class CS3IPlayer : IPlayer {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    // If the Network fails then ignore the exception if the duration is set.
+                    // If the Network fails then ignore the exception if the stream has started playing.
                     // This is to switch mirrors automatically if the stream has not been fetched, but
-                    // allow playing the buffer without internet as then the duration is fetched.
+                    // allow playing the buffer without internet. The duration alone does not tell:
+                    // a HLS playlist gives it before any of the video has loaded.
                     when {
                         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
-                                && exoPlayer?.duration != TIME_UNSET -> {
+                                && exoPlayer?.duration != TIME_UNSET && hasUsedFirstRender -> {
                             exoPlayer?.prepare()
                         }
 
@@ -2380,6 +2441,8 @@ class CS3IPlayer : IPlayer {
         }
         Log.i(TAG, "Rendered first frame")
         hasUsedFirstRender = true
+        pendingPreview?.invoke()
+        pendingPreview = null
 
         setPreferredSubtitles(currentSubtitles)
         val format = exoPlayer?.videoFormat

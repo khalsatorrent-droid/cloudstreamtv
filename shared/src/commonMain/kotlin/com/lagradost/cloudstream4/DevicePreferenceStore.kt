@@ -5,7 +5,9 @@ import com.lagradost.cloudstream3.AllLanguagesName
 import com.lagradost.cloudstream3.DubStatus
 import com.lagradost.cloudstream3.SearchQuality
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.utils.videoskip.SkipType
 import com.mihon.common.preference.PreferenceStore
+import com.mihon.common.preference.getEnum
 import com.mihon.common.preference.getEnumSet
 
 @Composable
@@ -146,6 +148,10 @@ class ProviderPreferences(preferences: PreferenceStore) {
         "prefer_media_type_key_2", defaultPreferredMedia
     )
 
+    val enableNsfwOnProviders = preferences.getBoolean(
+        "enable_nsfw_on_providers_key", false
+    )
+
     val extensionLanguages = preferences.getStringSet(
         "provider_lang_key", setOf(AllLanguagesName)
     )
@@ -153,6 +159,13 @@ class ProviderPreferences(preferences: PreferenceStore) {
     val displayDubSub = preferences.getStringSet(
         "display_sub_key", defaultDub
     )
+}
+
+enum class SoftwareDecoding {
+    Automatic,
+    Hardware,
+    HardwareThenSoftware,
+    SoftwareThenHardware,
 }
 
 class PlayerPreferences(preferences: PreferenceStore) {
@@ -171,6 +184,9 @@ class PlayerPreferences(preferences: PreferenceStore) {
     val autoPlayEnabled = preferences.getBoolean("autoplay_next_key", true)
     val startPaused = preferences.getBoolean("start_paused_key", false)
     val skipOpEnabled = preferences.getBoolean("enable_skip_op_from_database", true)
+    val autoSkipEnabled = preferences.getBoolean("auto_skip_popup_key", false)
+    val autoSkipCountdown = preferences.getInt("auto_skip_countdown_key", 5)
+    val autoSkipTypes = preferences.getEnumSet("auto_skip_types_key", SkipType.entries.toSet())
     val autoRotateEnabled = preferences.getBoolean("auto_rotate_video_key", true)
     val rotateButtonEnabled = preferences.getBoolean("rotate_video_key", false)
     val previewBarEnabled = preferences.getBoolean("preview_seekbar_key", true)
@@ -178,7 +194,6 @@ class PlayerPreferences(preferences: PreferenceStore) {
     // 0 off (default, like NuvioTV), 1 on start, 2 on start and stop. See FrameRateMatcher
     val matchFrameRateMode = preferences.getInt("match_frame_rate_mode_key", 0)
     val matchResolution = preferences.getBoolean("match_resolution_key", false)
-    val tunneledPlayback = preferences.getBoolean("tunneled_playback_key", true)
     val showPlaybackStats = preferences.getBoolean("show_playback_stats_key", false)
     val dolbyVisionAsHdr10 = preferences.getBoolean("dolby_vision_as_hdr10_key", false)
     val standardEngine = preferences.getBoolean("standard_engine_key", false)
@@ -192,7 +207,11 @@ class PlayerPreferences(preferences: PreferenceStore) {
     val backBufferSeconds = preferences.getInt("back_buffer_seconds_key", 0)
     val minBufferSeconds = preferences.getInt("min_buffer_seconds_key", 0)
     val parallelConnections = preferences.getInt("parallel_connections_key", 1)
-    val extraBrightnessEnabled = preferences.getBoolean("extra_brightness_enabled", false)
+    val videoSoftwareDecoding = preferences.getEnum("software_decoding_video_key", SoftwareDecoding.Automatic)
+    val audioSoftwareDecoding = preferences.getEnum("software_decoding_audio_key", SoftwareDecoding.Automatic)
+    val extraBrightnessEnabled = preferences.getBoolean("extra_brightness_key", false)
+    /** Full ASS/SSA rendering with libass, same key as R.string.libass_subtitles_key */
+    val libassEnabled = preferences.getBoolean("libass_subtitles_key", false)
     val swipeHorizontalEnabled = preferences.getBoolean("swipe_enabled_key", true)
     val swipeVerticalEnabled = preferences.getBoolean("swipe_vertical_enabled_key", true)
     val doubleTapToSeekEnabled = preferences.getBoolean("double_tap_enabled_key", false)
@@ -203,6 +222,7 @@ class PlayerPreferences(preferences: PreferenceStore) {
     val bufferTimeSec = preferences.getInt("video_buffer_length_key", 0)
     val tvSeekOnTime = preferences.getInt("android_tv_interface_on_seek_key", 10)
     val tvSeekOffTime = preferences.getInt("android_tv_interface_off_seek_key", 10)
+    val tunneledPlayback = preferences.getBoolean("player_tunneled_playback", false)
 }
 
 class GeneralPreferences(preferences: PreferenceStore) {
