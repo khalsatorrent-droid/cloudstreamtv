@@ -24,11 +24,11 @@ Think of the original as a good car 🚗, and this as the same car with tyres ma
 
 | Device | Works? |
 |---|:-:|
-| 🔥 Fire TV Stick 4K **Plus** or 4K **Max** | ✅ Made for these |
+| 🔥 Fire TV Stick **4K**, **4K Plus** or **4K Max** that runs **Fire OS** | ✅ Made for these |
 | 📺 Other Fire TVs that run **Fire OS** | 👍 Should work, but not tuned for them |
-| 🚫 Fire TV Stick 4K **Select**, or any that runs **Vega OS** | ❌ Can't install it |
+| 🚫 Anything that runs **Vega OS**, like the Stick **4K Select** and some newer sticks | ❌ Can't install it |
 
-🔎 **Not sure?** On the Fire TV, open **Settings → My Fire TV → About** and look at the software version. If it says **Fire OS**, you're good to go.
+🔎 **Not sure?** On the Fire TV, open **Settings → My Fire TV → About** and look at the software version. If it says **Fire OS**, you're good to go. If it says **Vega**, this app can't be installed.
 
 ---
 
