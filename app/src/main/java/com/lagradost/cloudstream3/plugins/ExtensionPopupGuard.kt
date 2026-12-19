@@ -91,5 +91,10 @@ class ExtensionPopupGuard private constructor(
             if (view != null && blockedViews.remove(view)) return
             runCatching { base.removeView(view) }
         }
+
+        override fun removeViewImmediate(view: View?) {
+            if (view != null && blockedViews.remove(view)) return
+            runCatching { base.removeViewImmediate(view) }
+        }
     }
 }
