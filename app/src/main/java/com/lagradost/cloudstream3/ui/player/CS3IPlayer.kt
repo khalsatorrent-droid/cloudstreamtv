@@ -859,6 +859,7 @@ class CS3IPlayer : IPlayer {
         private const val TV_READ_BUFFER_BYTES = 512 * 1024
         private const val DISPLAY_SETTLE_MS = 700L
         private const val PREFLIGHT_TIMEOUT_MS = 6000L
+        private const val SKIP_CHAPTER_END_MARGIN_MS = 500L
 
         /** TV: kept after playing, 0 by default, from the Back buffer setting */
         private fun tvBackBufferMs(context: Context): Int =
