@@ -1675,6 +1675,7 @@ class CS3IPlayer : IPlayer {
                                 // audio only: no video renderer, but keep the audio extras
                                 FixedNextRenderersFactoryWithoutVideo(context, compressor, audioProcessors, forcePcm).apply {
                                     setEnableDecoderFallback(true)
+                                    setMediaCodecSelector(HardwareFirstCodecSelector)
                                     setExtensionRendererMode(
                                         if (audioDecoding == DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
                                             DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
@@ -1685,6 +1686,7 @@ class CS3IPlayer : IPlayer {
                             } else {
                                 FixedNextRenderersFactory(context, compressor, audioProcessors, forcePcm).apply {
                                     setEnableDecoderFallback(true)
+                                    setMediaCodecSelector(HardwareFirstCodecSelector)
                                     setExtensionRendererMode(
                                         if (videoDecoding == DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
                                             DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER

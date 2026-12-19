@@ -669,7 +669,7 @@ object PluginManager {
                 urlPlugins[data.url ?: filePath] = pluginInstance
             }
             if (pluginInstance is Plugin) {
-                pluginInstance.load(context)
+                pluginInstance.load(ExtensionPopupGuard.wrap(context, data.internalName))
             } else {
                 pluginInstance.load()
             }
