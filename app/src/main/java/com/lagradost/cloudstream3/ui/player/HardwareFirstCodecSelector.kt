@@ -4,11 +4,12 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import com.lagradost.cloudstream3.CloudStreamApp
 
 /**
  * The decoder order NuvioTV uses on Fire TV: for video, hardware decoders come first when one of
- * them supports the exact format (profile, level, size). Software decoders stay in the list, so a
- * stream the hardware cannot decode still plays in software.
+ * them supports the format. Software decoders stay in the list, so a stream the hardware cannot
+ * decode still plays in software.
  */
 object HardwareFirstCodecSelector : MediaCodecSelector {
     private val HARDWARE_FIRST_VIDEO_TYPES = setOf(
@@ -25,27 +26,19 @@ object HardwareFirstCodecSelector : MediaCodecSelector {
         return SOFTWARE_DECODER_PREFIXES.any { name.startsWith(it) }
     }
 
-    private fun hardwareFirst(format: Format, decoders: List<MediaCodecInfo>): List<MediaCodecInfo> {
-        if (format.sampleMimeType !in HARDWARE_FIRST_VIDEO_TYPES) return decoders
-        val hardware = decoders.filterNot { isSoftware(it) }
-        val supported = hardware.any { runCatching { it.isFormatSupported(format) }.getOrDefault(false) }
-        return if (supported) hardware + decoders.filter { isSoftware(it) } else decoders
-    }
-
     override fun getDecoderInfos(
         mimeType: String,
         requiresSecureDecoder: Boolean,
         requiresTunnelingDecoder: Boolean
-    ): List<MediaCodecInfo> =
-        MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
-
-    override fun getDecoderInfos(
-        format: Format,
-        requiresSecureDecoder: Boolean,
-        requiresTunnelingDecoder: Boolean
-    ): List<MediaCodecInfo> =
-        hardwareFirst(
-            format,
-            MediaCodecSelector.DEFAULT.getDecoderInfos(format, requiresSecureDecoder, requiresTunnelingDecoder)
-        )
+    ): List<MediaCodecInfo> {
+        val all = MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+        if (mimeType !in HARDWARE_FIRST_VIDEO_TYPES) return all
+        val context = CloudStreamApp.context ?: return all
+        val format = Format.Builder().setSampleMimeType(mimeType).build()
+        val hardware = all.filterNot { isSoftware(it) }
+        val supported = hardware.any {
+            runCatching { it.isFormatSupported(context, format) }.getOrDefault(false)
+        }
+        return if (supported) hardware + all.filter { isSoftware(it) } else all
+    }
 }
