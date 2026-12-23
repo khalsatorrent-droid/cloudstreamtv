@@ -185,6 +185,9 @@ class GeneratorPlayer : FullScreenPlayer() {
     private lateinit var sync: SyncViewModel
 
     private var currentSelectedLink: Pair<ExtractorLink?, ExtractorUri?>? = null
+
+    /** [VideoState.instance] that [currentSelectedLink] belongs to */
+    private var playingInstance: Int? = null
     private var currentSelectedSubtitles: SubtitleData? = null
     private val currentMeta: Any? get() = viewModel.state.generatorState?.meta
     private val nextMeta: Any? get() = viewModel.state.generatorState?.nextMeta
@@ -377,7 +380,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                             val preview = this@GeneratorPlayer.player.getPreview(0.5f)
                             if (preview != null) {
                                 callback.onBitmap(preview)
-                                return@repeat
+                                return@ioSafe
                             }
                             delay(1000L)
                         }
@@ -528,6 +531,7 @@ class GeneratorPlayer : FullScreenPlayer() {
         // uiReset() // Removed due to UX
 
         currentSelectedLink = link
+        playingInstance = viewModel.state.instance
         //  setEpisodes(viewModel.getAllMeta() ?: emptyList())
         setPlayerDimen(null)
         setTitle()
@@ -1029,7 +1033,7 @@ class GeneratorPlayer : FullScreenPlayer() {
             currentSelectedSubtitles = player.getCurrentPreferredSubtitle()
             //println("CURRENT SELECTED :$currentSelectedSubtitles of $currentSubs")
             context?.let { ctx ->
-                val isPlaying = player.getIsPlaying()
+                val isPlaying = player.isMeantToPlay()
                 player.handleEvent(CSPlayerEvent.Pause, PlayerEventSource.UI)
                 val currentSubtitles = sortSubs(viewModel.state.subtitles)
 
@@ -1169,7 +1173,8 @@ class GeneratorPlayer : FullScreenPlayer() {
                         }
 
                         providerList.setOnItemLongClickListener { _, _, position, _ ->
-                            sortedLinks.getOrNull(position)?.link?.first?.url?.let {
+                            // Same list as the rows, sortedLinks also has the hidden sources
+                            filteredLinks.getOrNull(position)?.link?.first?.url?.let {
                                 clipboardHelper(
                                     txt(R.string.video_source),
                                     it
@@ -1410,8 +1415,10 @@ class GeneratorPlayer : FullScreenPlayer() {
                         }
                     }
                     if (init) {
-                        filteredLinks.getOrNull(sourceIndex)?.let {
-                            loadLink(it.link, true)
+                        // No row is selected when the current source is hidden, but a new
+                        // subtitle still has to load
+                        (filteredLinks.getOrNull(sourceIndex)?.link ?: currentSelectedLink)?.let {
+                            loadLink(it, true)
                         }
                     }
                     sourceDialog.dismissSafe(activity)
@@ -1430,7 +1437,7 @@ class GeneratorPlayer : FullScreenPlayer() {
             context?.let { ctx ->
                 val tracks = player.getVideoTracks()
 
-                val isPlaying = player.getIsPlaying()
+                val isPlaying = player.isMeantToPlay()
                 player.handleEvent(CSPlayerEvent.Pause)
 
                 val currentVideoTracks = tracks.allVideoTracks.sortedBy {
@@ -1741,6 +1748,10 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun onDestroy() {
         ResultFragment.updateUI()
         currentVerifyLink?.cancel()
+        // Closed for good, not only recreated: the map would keep every series ever opened
+        if (isRemoving || activity?.isFinishing == true) {
+            arguments?.getString("uuid")?.let { generators.remove(it) }
+        }
         super.onDestroy()
     }
 
@@ -2092,8 +2103,11 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun playerDimensionsLoaded(width: Int, height: Int) {
         super.playerDimensionsLoaded(width, height)
         setPlayerDimen(width to height)
-        // The video plays now, see stopLoadingLinksInBackground
-        if (!isLayout(PHONE)) viewModel.stopLoadingLinksInBackground()
+        // The video plays now, see stopLoadingLinksInBackground. Not when this is the last size of
+        // the episode before, reported while the links of the next one are already loading
+        if (!isLayout(PHONE) && width > 0 && height > 0 &&
+            playingInstance == viewModel.state.instance
+        ) viewModel.stopLoadingLinksInBackground()
     }
 
     private fun unwrapBundle(savedInstanceState: Bundle?) {
@@ -2372,6 +2386,8 @@ class GeneratorPlayer : FullScreenPlayer() {
 
                 // update overlay season title
                 var lastTopIndex = -1
+                // The overlay opens many times per video, each time with a new listener
+                playerEpisodeList.clearOnScrollListeners()
                 playerEpisodeList.addOnScrollListener(object : RecyclerView.OnScrollListener() {
                     override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                         val layoutManager =
@@ -2419,7 +2435,8 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putInt("index", viewModel.episodeIndex)
+        // Android also saves fragments whose view was never made
+        if (::viewModel.isInitialized) outState.putInt("index", viewModel.episodeIndex)
         super.onSaveInstanceState(outState)
     }
 

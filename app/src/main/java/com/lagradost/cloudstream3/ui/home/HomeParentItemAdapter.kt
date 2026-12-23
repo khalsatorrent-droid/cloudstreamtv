@@ -43,7 +43,7 @@ open class ParentItemAdapter(
     diffCallback = BaseDiffCallback(
         itemSame = { a, b -> a.list.name == b.list.name },
         contentSame = { a, b ->
-            a.list.list == b.list.list
+            a.list.list == b.list.list && a.hasNext == b.hasNext
         })
 ) {
     companion object {
@@ -83,7 +83,17 @@ open class ParentItemAdapter(
     ) {
         val binding = holder.view
         if (binding !is HomepageParentBinding) return
-        (binding.homeChildRecyclerview.adapter as? HomeChildItemAdapter)?.submitList(item.list.list)
+        (binding.homeChildRecyclerview.adapter as? HomeChildItemAdapter)?.apply {
+            hasNext = item.hasNext
+            // The click opened the row as it was when it was first shown
+            expandRowCallback = { moreInfoClickCallback.invoke(item) }
+            submitList(item.list.list)
+        }
+        if (isLayout(PHONE or EMULATOR)) {
+            binding.homeChildMoreInfo.setOnClickListener {
+                moreInfoClickCallback.invoke(item)
+            }
+        }
     }
 
     override fun onBindContent(

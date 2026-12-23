@@ -438,6 +438,18 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         recommendationBinding = binding.resultRecommendations
         syncBinding = binding.resultSync
 
+        // Unregister while the cast list is still attached. unregister() removes the scroll listener
+        // from view.viewTreeObserver, which is a new one once the view is detached (as it is in
+        // onDestroyView), so the window's observer would keep the listener and this whole page.
+        binding.fragmentResult.resultCastItems.addOnAttachStateChangeListener(
+            object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewDetachedFromWindow(v: View) {
+                    PanelsChildGestureRegionObserver.Provider.get().unregister(v)
+                }
+            }
+        )
+
         // Set up trailer player
         val ctx = context ?: return
         playerHostView = PlayerView(ctx)
@@ -1293,6 +1305,9 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
 
         observeNullable(viewModel.loadedLinks) { load ->
             if (load == null) {
+                // Only the user closing it cancels the loading. Closed from here the links are
+                // ready, and cancelling then could stop the player from opening
+                loadingDialog?.setOnDismissListener(null)
                 loadingDialog?.dismissSafe(activity)
                 loadingDialog = null
                 return@observeNullable

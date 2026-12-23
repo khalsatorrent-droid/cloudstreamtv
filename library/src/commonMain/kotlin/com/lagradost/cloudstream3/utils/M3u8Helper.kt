@@ -8,7 +8,6 @@ import dev.whyoleg.cryptography.DelicateCryptographyApi
 import dev.whyoleg.cryptography.algorithms.AES
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import kotlin.math.pow
 
 /** backwards api surface */
 class M3u8Helper {
@@ -72,13 +71,109 @@ object M3u8Helper2 {
             }
     }
 
-    private val ENCRYPTION_DETECTION_REGEX = Regex("#EXT-X-KEY:METHOD=([^,]+),")
-    private val ENCRYPTION_URL_IV_REGEX =
-        Regex("#EXT-X-KEY:METHOD=([^,]+),URI=\"([^\"]+)\"(?:,IV=(.*))?")
+    private val KEY_METHOD_REGEX = Regex("METHOD=([^,\\s]+)")
+    private val URI_REGEX = Regex("URI=\"([^\"]+)\"")
+    private val KEY_IV_REGEX = Regex("IV=0[xX]([0-9a-fA-F]+)")
+    private val MAP_BYTERANGE_REGEX = Regex("BYTERANGE=\"([^\"]+)\"")
     private val QUALITY_REGEX =
         Regex("""#EXT-X-STREAM-INF:(?:(?:.*?(?:RESOLUTION=\d+x(\d+)).*?\s+(.*))|(?:.*?\s+(.*)))""")
-    private val TS_EXTENSION_REGEX =
-        Regex("""#EXTINF:(([0-9]*[.])?[0-9]+|).*\n(.+?\n)""") // fuck it we ball, who cares about the type anyways
+
+    /** One file of a media playlist, [range] when it is only a part of [url] */
+    internal data class Segment(val url: String, val time: Double?, val range: LongRange?)
+
+    internal class MediaPlaylist(
+        val segments: List<Segment>,
+        /** Number of the first segment */
+        val mediaSequence: Long,
+        /** Header of fragmented mp4 streams, the segments can not be played without it */
+        val initSegment: Segment?,
+        val keyUrl: String?,
+        /** 16 bytes, null when the playlist has none and the segment number is used */
+        val keyIv: ByteArray?,
+    )
+
+    /** Reads the segments of a media playlist, urls are left as they are in the text */
+    internal fun parseMediaPlaylist(text: String): MediaPlaylist {
+        val segments = mutableListOf<Segment>()
+        var mediaSequence = 0L
+        var initSegment: Segment? = null
+        var keyUrl: String? = null
+        var keyIv: ByteArray? = null
+        var hasKeyTag = false
+
+        var isSegment = false
+        var time: Double? = null
+        var range: String? = null
+
+        /** "length@start", without a start it follows the previous part of the same file */
+        fun parseRange(value: String, url: String): LongRange? {
+            val length = value.substringBefore('@').trim().toLongOrNull() ?: return null
+            val start = value.substringAfter('@', "").trim().toLongOrNull()
+                ?: segments.lastOrNull()?.takeIf { it.url == url }?.range?.let { it.last + 1 }
+                ?: 0L
+            return start until start + length
+        }
+
+        for (rawLine in text.lineSequence()) {
+            // Also removes the \r of files with Windows line ends
+            val line = rawLine.trim()
+            when {
+                line.isEmpty() -> Unit
+                line.startsWith("#EXTINF:") -> {
+                    isSegment = true
+                    time = line.removePrefix("#EXTINF:").substringBefore(',').trim().toDoubleOrNull()
+                }
+
+                line.startsWith("#EXT-X-BYTERANGE:") -> range = line.removePrefix("#EXT-X-BYTERANGE:")
+
+                line.startsWith("#EXT-X-MEDIA-SEQUENCE:") ->
+                    mediaSequence = line.substringAfter(':').trim().toLongOrNull() ?: 0L
+
+                line.startsWith("#EXT-X-MAP:") && initSegment == null -> {
+                    val url = URI_REGEX.find(line)?.groupValues?.get(1)
+                    if (url != null) {
+                        initSegment = Segment(
+                            url,
+                            null,
+                            MAP_BYTERANGE_REGEX.find(line)?.groupValues?.get(1)
+                                ?.let { parseRange(it, url) }
+                        )
+                    }
+                }
+
+                line.startsWith("#EXT-X-KEY:") && !hasKeyTag -> {
+                    hasKeyTag = true
+                    val method = KEY_METHOD_REGEX.find(line)?.groupValues?.get(1)
+                    if (method != null && method != "NONE") {
+                        keyUrl = URI_REGEX.find(line)?.groupValues?.get(1)
+                        keyIv = KEY_IV_REGEX.find(line)?.groupValues?.get(1)?.let(::hexToIv)
+                    }
+                }
+
+                // Any other tag, these can stand between #EXTINF and the url
+                line.startsWith("#") -> Unit
+
+                isSegment -> {
+                    segments += Segment(line, time, range?.let { parseRange(it, line) })
+                    isSegment = false
+                    time = null
+                    range = null
+                }
+            }
+        }
+
+        return MediaPlaylist(segments, mediaSequence, initSegment, keyUrl, keyIv)
+    }
+
+    /** The 16 bytes that a hexadecimal number like in "IV=0x1A2B..." stands for */
+    private fun hexToIv(hex: String): ByteArray {
+        val digits = hex.takeLast(32).padStart(32, '0')
+        return ByteArray(16) { digits.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+    }
+
+    /** Without an IV in the playlist, it is the number of the segment */
+    internal fun sequenceIv(sequence: Long): ByteArray =
+        ByteArray(16) { if (it < 8) 0 else (sequence ushr ((15 - it) * 8)).toByte() }
 
     private fun absoluteExtensionDetermination(url: String): String? {
         val split = url.split("/")
@@ -88,15 +183,8 @@ object M3u8Helper2 {
         } else null
     }
 
-    private fun toBytes16Big(n: Int): ByteArray {
-        return ByteArray(16) {
-            val fixed = n / 256.0.pow((15 - it))
-            (maxOf(0, fixed.toInt()) % 256).toByte()
-        }
-    }
-
     private fun defaultIv(index: Int): ByteArray {
-        return toBytes16Big(index + 1)
+        return sequenceIv(index + 1L)
     }
 
     @OptIn(DelicateCryptographyApi::class)
@@ -164,7 +252,7 @@ object M3u8Helper2 {
         // If it is not a "Master Playlist", or if it does not contain any playable "Media Playlist" or if it should return itself
         if (parsed == null || !anyFound || returnThis) {
             // Only include it if is a "Media Playlist" (any TS files are found), or if it is a "Master Playlist" (parsing is non null)
-            if (parsed != null || TS_EXTENSION_REGEX.containsMatchIn(response)) {
+            if (parsed != null || parseMediaPlaylist(response).segments.isNotEmpty()) {
                 list += m3u8
             } else {
                 Log.i(TAG, "M3u8 Playlist is not a \"Master Playlist\" nor a \"Media Playlist\". Removing this link as it is invalid and will not open in player: ${m3u8.streamUrl}")
@@ -189,6 +277,14 @@ object M3u8Helper2 {
     ) {
 
         val size get() = allTsLinks.size
+
+        /** Number of the first segment in the playlist, encrypted segments can depend on it */
+        internal var mediaSequence: Long = 0L
+
+        /** Same order as [allTsLinks], for segments that are only a part of a file */
+        internal var ranges: List<LongRange?> = emptyList()
+
+        internal var initSegment: Segment? = null
 
         suspend fun resolveLinkWhileSafe(
             index: Int,
@@ -235,23 +331,45 @@ object M3u8Helper2 {
         @Throws
         suspend fun resolveLink(index: Int): ByteArray {
             if (index < 0 || index >= size) throw IllegalArgumentException("index must be in the bounds of the ts")
-            val ts = allTsLinks[index]
-
-            val tsResponse = app.get(ts.url, headers = headers, verify = false)
-            val body = tsResponse.body
-            val tsData = body.bytes()
-            body.close()
-            if (tsData.isEmpty()) throw ErrorLoadingException("no data")
+            val tsData = download(allTsLinks[index].url, ranges.getOrNull(index))
 
             // Some sources respond with "error 404" or similar, this checks for small responses that
             // looks like ASCII
             if (tsData.size < 128 && tsData.all { it >= 0 }) throw ErrorLoadingException("ASCII found instead of data")
 
-            return if (isEncrypted) {
-                getDecrypted(encryptionData, tsData, encryptionIv, index)
+            val segment = if (isEncrypted) {
+                val iv = if (encryptionIv.isEmpty()) sequenceIv(mediaSequence + index) else encryptionIv
+                getDecrypted(encryptionData, tsData, iv, index)
             } else {
                 tsData
             }
+
+            // The file starts with the header, everything after it only continues the file
+            val header = initSegment.takeIf { index == 0 } ?: return segment
+            return download(header.url, header.range) + segment
+        }
+
+        private suspend fun download(url: String, range: LongRange?): ByteArray {
+            val response = app.get(
+                url,
+                headers = if (range == null) headers
+                else headers + mapOf("Range" to "bytes=${range.first}-${range.last}"),
+                verify = false
+            )
+            val body = response.body
+            val data = try {
+                // An error page is not a part of the video, it was written into the download
+                if (!response.isSuccessful) throw ErrorLoadingException("HTTP ${response.code}")
+                body.bytes()
+            } finally {
+                body.close()
+            }
+            if (data.isEmpty()) throw ErrorLoadingException("no data")
+            // The server ignored the range and sent the whole file
+            if (range != null && response.code == 200 && data.size > range.last) {
+                return data.copyOfRange(range.first.toInt(), range.last.toInt() + 1)
+            }
+            return data
         }
     }
 
@@ -320,35 +438,27 @@ object M3u8Helper2 {
 
         // This is already a "Media Segments" file
 
+        val playlist = parseMediaPlaylist(playlistResponse)
+        if (playlist.segments.isEmpty()) throw IllegalStateException("M3u8 must contains TS files")
+
         // Encryption, this is because crunchy uses it
-        var encryptionIv = byteArrayOf()
+        val encryptionIv = playlist.keyIv ?: byteArrayOf()
         var encryptionData = byteArrayOf()
+        val encryptionState = playlist.keyUrl != null
 
-        val match = ENCRYPTION_URL_IV_REGEX.find(playlistResponse)?.groupValues
-        val encryptionState: Boolean
-
-        if (!match.isNullOrEmpty()) {
-            encryptionState = true
-            val encryptionUrl = resolveUrl(playlistStream.streamUrl, match[2])
-
-            encryptionIv = match[3].encodeToByteArray()
+        if (playlist.keyUrl != null) {
+            val encryptionUrl = resolveUrl(playlistStream.streamUrl, playlist.keyUrl)
             val encryptionKeyResponse =
                 app.get(encryptionUrl, headers = playlistStream.headers, verify = false)
             val body = encryptionKeyResponse.body
             encryptionData = body.bytes()
             body.close()
-        } else {
-            encryptionState = false
         }
 
         val relativeUrl = getParentLink(playlistStream.streamUrl)
-        val allTsList = TS_EXTENSION_REGEX.findAll(playlistResponse + "\n").map { ts ->
-            val time = ts.groupValues[1]
-            val url = resolveUrl(playlistStream.streamUrl, ts.groupValues[3].trim())
-            TsLink(url = url, time = time.toDoubleOrNull())
-        }.toList()
-
-        if (allTsList.isEmpty()) throw IllegalStateException("M3u8 must contains TS files")
+        val allTsList = playlist.segments.map { segment ->
+            TsLink(url = resolveUrl(playlistStream.streamUrl, segment.url), time = segment.time)
+        }
 
         return LazyHlsDownloadData(
             encryptionData = encryptionData,
@@ -357,6 +467,12 @@ object M3u8Helper2 {
             allTsLinks = allTsList,
             relativeUrl = relativeUrl,
             headers = playlistStream.headers
-        )
+        ).apply {
+            mediaSequence = playlist.mediaSequence
+            ranges = playlist.segments.map { it.range }
+            initSegment = playlist.initSegment?.let {
+                it.copy(url = resolveUrl(playlistStream.streamUrl, it.url))
+            }
+        }
     }
 }

@@ -24,7 +24,8 @@ import kotlin.math.min
  * The first piece after every open is read over a single connection, so the short reads an
  * extractor makes (headers, the index at the end of an mkv) do not start any extra downloads.
  * Only when playback reads on past it do the parallel connections start. Files of unknown
- * length play over one connection as before.
+ * length, and servers that do not say they can send a part of a file, play over one connection
+ * as before.
  */
 @OptIn(UnstableApi::class)
 class ParallelHttpDataSource private constructor(
@@ -51,6 +52,20 @@ class ParallelHttpDataSource private constructor(
         private const val TAG = "ParallelHttp"
         const val DEFAULT_CHUNK_BYTES = 2 * 1024 * 1024
         private const val MAX_ATTEMPTS = 3
+        private const val RETRY_DELAY_MS = 250L
+
+        /**
+         * If the server can send a part of a file. One that can not answers every Range request
+         * with the whole file from the start (200), and each piece would then be downloaded
+         * from byte 0 up to where it begins, more and more the further the film is.
+         */
+        internal fun supportsRanges(code: Int, headers: Map<String, List<String>>): Boolean {
+            if (code == 206) return true
+            return headers.any { (name, values) ->
+                name.equals("Accept-Ranges", ignoreCase = true) &&
+                        values.any { it.contains("bytes", ignoreCase = true) }
+            }
+        }
     }
 
     private val listeners = ArrayList<TransferListener>()
@@ -64,6 +79,12 @@ class ParallelHttpDataSource private constructor(
     /** Bytes from [openedAt] to the end, C.LENGTH_UNSET when unknown */
     private var length = C.LENGTH_UNSET.toLong()
     private var position = 0L // relative to openedAt
+
+    /** Decided on every open, see [supportsRanges] */
+    private var canUseRanges = false
+
+    /** The server refused the extra connections (too many requests...), stay on one from then on */
+    private var refusedParallel = false
 
     // Parallel mode
     private var parallel: Parallel? = null
@@ -88,19 +109,30 @@ class ParallelHttpDataSource private constructor(
         position = 0
         val source = newUpstream()
         first = source
-        length = source.open(dataSpec)
+        length = source.open(withRangeProbe(dataSpec))
+        canUseRanges = supportsRanges(source.responseCode, source.responseHeaders)
         return length
+    }
+
+    /**
+     * Asks for "the whole file as a range" when it is read from the start, like browsers do:
+     * the answer (206 or 200) then tells if the server supports ranges.
+     */
+    private fun withRangeProbe(dataSpec: DataSpec): DataSpec {
+        if (dataSpec.position != 0L || dataSpec.length != C.LENGTH_UNSET.toLong()) return dataSpec
+        if (dataSpec.httpRequestHeaders.keys.any { it.equals("Range", ignoreCase = true) }) return dataSpec
+        return dataSpec.withAdditionalHeaders(mapOf("Range" to "bytes=0-"))
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         parallel?.let { return it.read(buffer, offset, length) }
         val total = this.length
+        val single = total == C.LENGTH_UNSET.toLong() || total <= chunkBytes * 2L ||
+                !canUseRanges || refusedParallel
         // Single connection for the first piece, or for all of a file of unknown size
-        if (total == C.LENGTH_UNSET.toLong() || total <= chunkBytes * 2L || position < chunkBytes) {
-            val limit = if (total != C.LENGTH_UNSET.toLong() && total > chunkBytes * 2L) {
-                min(length.toLong(), chunkBytes - position).toInt()
-            } else length
+        if (single || position < chunkBytes) {
+            val limit = if (!single) min(length.toLong(), chunkBytes - position).toInt() else length
             val read = first?.read(buffer, offset, limit) ?: return C.RESULT_END_OF_INPUT
             if (read > 0) position += read
             return read
@@ -206,10 +238,19 @@ class ParallelHttpDataSource private constructor(
                 }
             } catch (_: InterruptedException) {
             } catch (e: IOException) {
-                synchronized(lock) {
-                    if (failure == null) failure = e
-                    lock.notifyAll()
-                }
+                fail(e)
+            } catch (t: Throwable) {
+                // stop() closes the connections from another thread, and one that is being used
+                // at that moment fails with more than IOException. Uncaught in this thread it
+                // would take the whole app down
+                fail(IOException(t))
+            }
+        }
+
+        private fun fail(e: IOException) {
+            synchronized(lock) {
+                if (failure == null) failure = e
+                lock.notifyAll()
             }
         }
 
@@ -238,6 +279,7 @@ class ParallelHttpDataSource private constructor(
                 } catch (e: IOException) {
                     if (stopped || ++attempt >= MAX_ATTEMPTS) throw e
                     Log.w(TAG, "Piece $index failed ($e), retrying")
+                    Thread.sleep(RETRY_DELAY_MS * attempt)
                 } finally {
                     active.remove(source)
                     try {
@@ -254,7 +296,11 @@ class ParallelHttpDataSource private constructor(
                 if (readIndex >= pieceCount) return C.RESULT_END_OF_INPUT
                 synchronized(lock) {
                     while (!done.containsKey(readIndex)) {
-                        failure?.let { throw it }
+                        failure?.let { cause ->
+                            // The player opens the file again after an error, on one connection
+                            if (cause is HttpDataSource.InvalidResponseCodeException) refusedParallel = true
+                            throw cause
+                        }
                         if (stopped) throw InterruptedIOException()
                         try {
                             lock.wait(1000)
@@ -284,7 +330,8 @@ class ParallelHttpDataSource private constructor(
             stopped = true
             pool.shutdownNow()
             // Unblock connections that are waiting for data
-            active.toList().forEach {
+            // The connections remove themselves from this set while it is read
+            synchronized(active) { ArrayList(active) }.forEach {
                 try {
                     it.close()
                 } catch (_: Throwable) {

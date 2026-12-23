@@ -14,6 +14,7 @@ import com.lagradost.cloudstream3.PROVIDER_STATUS_DOWN
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.databinding.RepositoryItemBinding
+import com.lagradost.cloudstream3.plugins.ExtensionPopupGuard
 import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.plugins.PluginWrapper
 import com.lagradost.cloudstream3.ui.BaseDiffCallback
@@ -126,7 +127,12 @@ class PluginAdapter(
                 binding.actionSettings.isVisible = true
                 binding.actionSettings.setOnClickListener {
                     try {
-                        plugin.openSettings?.invoke(itemView.context)
+                        ExtensionPopupGuard.userOpened {
+                            // Extensions expect the activity, not a themed wrapper around it
+                            plugin.openSettings?.invoke(
+                                itemView.context.getActivity() ?: itemView.context
+                            )
+                        }
                     } catch (e: Throwable) {
                         Log.e(
                             "PluginAdapter",

@@ -3,11 +3,15 @@ package com.lagradost.cloudstream3.ui.player
 import android.content.Context
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.ForwardingAudioSink
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.text.TextRenderer
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegAudioRenderer
@@ -166,14 +170,30 @@ fun buildCustomAudioSink(
 ): AudioSink? {
     val processors = extraProcessors + listOfNotNull(compressor)
     if (processors.isEmpty() && !forcePcm) return null
-    return DefaultAudioSink.Builder(context)
+    val sink = DefaultAudioSink.Builder(context)
         // The processors work on 16 bit sound
         .setEnableFloatOutput(enableFloatOutput && extraProcessors.isEmpty())
         .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
         .setAudioProcessors(processors.toTypedArray())
-        .apply {
-            @Suppress("DEPRECATION")
-            if (forcePcm) setAudioCapabilities(androidx.media3.exoplayer.audio.AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
-        }
         .build()
+    return if (forcePcm) PcmOnlyAudioSink(sink) else sink
+}
+
+/**
+ * Refuses everything but decoded sound, so Dolby and DTS are decoded in the app and can be
+ * mixed. DefaultAudioSink.Builder.setAudioCapabilities was used for this, but media3 ignores it
+ * for a sink made with a context: the sound went to the TV untouched and the downmix never ran.
+ */
+@OptIn(UnstableApi::class)
+private class PcmOnlyAudioSink(sink: AudioSink) : ForwardingAudioSink(sink) {
+    override fun supportsFormat(format: Format): Boolean =
+        format.sampleMimeType == MimeTypes.AUDIO_RAW && super.supportsFormat(format)
+
+    override fun getFormatSupport(format: Format): Int =
+        if (format.sampleMimeType == MimeTypes.AUDIO_RAW) super.getFormatSupport(format)
+        else AudioSink.SINK_FORMAT_UNSUPPORTED
+
+    override fun getFormatOffloadSupport(format: Format): AudioOffloadSupport =
+        if (format.sampleMimeType == MimeTypes.AUDIO_RAW) super.getFormatOffloadSupport(format)
+        else AudioOffloadSupport.DEFAULT_UNSUPPORTED
 }

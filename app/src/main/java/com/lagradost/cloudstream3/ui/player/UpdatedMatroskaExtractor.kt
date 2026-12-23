@@ -2167,7 +2167,7 @@ class UpdatedMatroskaExtractor private constructor(
             if (dolbyVisionConfigBytes != null) {
                 val dolbyVisionConfig =
                     DolbyVisionConfig.parse(ParsableByteArray(dolbyVisionConfigBytes!!))
-                if (dolbyVisionConfig != null && !playAsHdr10(dolbyVisionConfig.profile)) {
+                if (dolbyVisionConfig != null && !playsAsHdr10(dolbyVisionConfig.profile)) {
                     codecs = dolbyVisionConfig.codecs
                     mimeType = MimeTypes.VIDEO_DOLBY_VISION
                 }
@@ -2845,7 +2845,8 @@ class UpdatedMatroskaExtractor private constructor(
          * Its base layer is plain HDR10 though, and a normal HEVC decoder skips the Dolby layers,
          * so on TV it plays as HDR10, which is how other players on these devices handle it.
          */
-        private fun playAsHdr10(dolbyVisionProfile: Int): Boolean = when (dolbyVisionProfile) {
+        @JvmStatic
+        fun playsAsHdr10(dolbyVisionProfile: Int): Boolean = when (dolbyVisionProfile) {
             7 -> !isLayout(PHONE)
             // Profile 8 has an HDR10 (8.1), HLG (8.4) or SDR (8.2) base layer, so it plays
             // correctly without Dolby Vision. Optional: it spares the TV stick the Dolby Vision

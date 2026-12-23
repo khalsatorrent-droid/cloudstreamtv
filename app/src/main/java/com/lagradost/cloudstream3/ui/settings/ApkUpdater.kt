@@ -11,7 +11,6 @@ import androidx.core.content.FileProvider
 import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.ErrorLoadingException
-import com.lagradost.cloudstream3.MainActivity.Companion.deleteFileOnExit
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.receivers.PackageInstallerStatusReceiver
@@ -43,6 +42,7 @@ object ApkUpdater : AppUpdater {
         clearOldFiles(activity)
 
         val request = app.get(url)
+        if (!request.isSuccessful) throw ErrorLoadingException("HTTP ${request.code}")
         val length = request.size
         val body = request.body
         body.use { body ->
@@ -68,11 +68,20 @@ object ApkUpdater : AppUpdater {
     }
 
     fun clearOldFiles(activity: Activity) {
-        // Delete old files
-        activity.cacheDir.listFiles()?.filter {
-            it.name.startsWith(APP_UPDATE_NAME) && it.extension == APP_UPDATE_SUFFIX
+        deleteOldUpdates(activity)
+    }
+
+    /**
+     * Deletes downloaded updates, about 100 MB each. Not "on exit": the app on a TV exits without
+     * that step, so every update that was ever downloaded stayed on the small storage of the stick.
+     */
+    fun deleteOldUpdates(context: Context, olderThanMs: Long = 0L) {
+        val before = System.currentTimeMillis() - olderThanMs
+        context.cacheDir.listFiles()?.filter {
+            it.name.startsWith(APP_UPDATE_NAME) && it.extension == APP_UPDATE_SUFFIX &&
+                    it.lastModified() <= before
         }?.forEach {
-            deleteFileOnExit(it)
+            it.delete()
         }
     }
 

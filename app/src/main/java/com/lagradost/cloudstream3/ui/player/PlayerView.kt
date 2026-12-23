@@ -348,7 +348,7 @@ class PlayerView @JvmOverloads constructor(
                         val cs3 = player as? CS3IPlayer ?: return
                         val hasPreview = cs3.hasPreview()
                         progressBar.isPreviewEnabled = hasPreview
-                        resume = cs3.getIsPlaying()
+                        resume = cs3.isMeantToPlay()
                         if (resume) cs3.handleEvent(CSPlayerEvent.Pause, PlayerEventSource.Player)
                         // No clashing UI
                         if (hasPreview) subView?.isVisible = false

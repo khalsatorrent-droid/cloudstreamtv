@@ -410,7 +410,9 @@ class LibassSubtitleSupport private constructor(
         override fun onDraw(canvas: Canvas) {
             val bitmap = shownBitmap ?: return
             destination.set(0, 0, width, height)
-            canvas.drawBitmap(bitmap, null, destination, paint)
+            // Skip bilinear filtering when the bitmap matches the view 1:1 to keep text sharp
+            val drawPaint = if (bitmap.width == width && bitmap.height == height) null else paint
+            canvas.drawBitmap(bitmap, null, destination, drawPaint)
         }
     }
 

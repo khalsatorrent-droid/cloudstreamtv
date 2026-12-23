@@ -221,6 +221,8 @@ object BackupUtils {
             fileStream = stream.openNew()
             printStream = PrintWriter(fileStream)
             printStream.print(backupFile.toJson())
+            // A PrintWriter keeps errors to itself: with a full disk this said it was saved
+            if (printStream.checkError()) throw IOException("Could not write the backup file")
             showToast(R.string.backup_success, Toast.LENGTH_LONG)
         } catch (e: Exception) {
             logError(e)

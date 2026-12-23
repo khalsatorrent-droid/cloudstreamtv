@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
 import android.os.Build.VERSION.SDK_INT
 import android.os.IBinder
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.PendingIntentCompat
@@ -107,7 +108,9 @@ class DownloadQueueService : Service() {
 
 
     private fun updateNotification(context: Context, downloads: Int, queued: Int) {
-        if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+        // Not context.checkSelfPermission: before Android 13 this permission does not exist and
+        // that always denies it, so the notification never showed how many downloads run
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) return
 
@@ -263,7 +266,13 @@ class DownloadQueueService : Service() {
         downloadEvent -= downloadEventListener
         isRunning = false
         super.onDestroy()
+        // Added while this service was already stopping: it still counted as running then, so
+        // nothing started a new one and the download waited until the next start of the app
+        if (!timedOut && lastError == null) DownloadQueueManager.startIfNeeded(applicationContext)
     }
+
+    /** Android ended the service because it ran for too long, it may not start again right away */
+    private var timedOut = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         return START_STICKY // We want the service restarted if its killed
@@ -272,6 +281,7 @@ class DownloadQueueService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onTimeout(reason: Int) {
+        timedOut = true
         stopSelf()
         Log.e(TAG, "Service stopped due to timeout: $reason")
     }

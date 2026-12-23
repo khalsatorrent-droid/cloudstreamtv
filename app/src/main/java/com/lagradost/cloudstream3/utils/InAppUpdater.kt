@@ -15,7 +15,6 @@ import androidx.preference.PreferenceManager
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.CommonActivity.showToast
-import com.lagradost.cloudstream3.MainActivity.Companion.deleteFileOnExit
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.mvvm.logError
@@ -29,7 +28,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import okio.BufferedSink
 import okio.buffer
 import okio.sink
 import java.io.BufferedReader
@@ -192,17 +190,17 @@ object InAppUpdater {
             val appUpdateName = "CloudStream"
             val appUpdateSuffix = "apk"
 
-            // Delete all old updates
-            this.cacheDir.listFiles()?.filter {
-                it.name.startsWith(appUpdateName) && it.extension == appUpdateSuffix
-            }?.forEach { deleteFileOnExit(it) }
-
-            val downloadedFile = File.createTempFile(appUpdateName, ".$appUpdateSuffix")
-            val sink: BufferedSink = downloadedFile.sink().buffer()
-
             updateLock.withLock {
-                sink.writeAll(app.get(url).body.source())
-                sink.close()
+                // Delete all old updates
+                ApkUpdater.deleteOldUpdates(this)
+
+                val response = app.get(url)
+                if (!response.isSuccessful) throw IOException("Update not downloaded, HTTP ${response.code}")
+
+                val downloadedFile = File.createTempFile(appUpdateName, ".$appUpdateSuffix")
+                downloadedFile.sink().buffer().use { sink ->
+                    sink.writeAll(response.body.source())
+                }
                 openApk(this, Uri.fromFile(downloadedFile))
             }
 

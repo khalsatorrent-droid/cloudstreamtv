@@ -57,26 +57,43 @@ class StereoDownmixProcessor : BaseAudioProcessor() {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) return AudioProcessor.AudioFormat.NOT_SET
         val channels = inputAudioFormat.channelCount
         if (channels <= 2 || channels > 8) return AudioProcessor.AudioFormat.NOT_SET
-        val c = 0.7071f
-        // Weights per input channel for the left and right output
-        val l = floatArrayOf(1f, 0f, c, 0f, c, 0f, c, 0f)
-        val r = floatArrayOf(0f, 1f, c, 0f, 0f, c, 0f, c)
-        left = FloatArray(channels) { l[it] }
-        right = FloatArray(channels) { r[it] }
-        // 3.0 and 4.0 have no LFE, their third and fourth channels are centre and back centre
-        if (channels == 3) {
-            left[2] = c; right[2] = c
-        } else if (channels == 4) {
-            // FL FR BL BR
-            left = floatArrayOf(1f, 0f, c, 0f)
-            right = floatArrayOf(0f, 1f, 0f, c)
-        }
-        val scale = 1f / maxOf(left.sum(), right.sum())
-        for (i in left.indices) {
-            left[i] *= scale
-            right[i] *= scale
-        }
+        val (l, r) = stereoWeights(channels)
+        left = l
+        right = r
         return AudioProcessor.AudioFormat(inputAudioFormat.sampleRate, 2, C.ENCODING_PCM_16BIT)
+    }
+
+    internal companion object {
+        /**
+         * Weights per input channel for the left and right output. The layouts are the ones
+         * media3 plays each channel count with (Util.getAudioTrackChannelConfig), and they do
+         * not share one order: 5.0 has no LFE before its surrounds, 6.1 ends with one back centre
+         */
+        fun stereoWeights(channels: Int): Pair<FloatArray, FloatArray> {
+            val c = 0.7071f
+            val (left, right) = when (channels) {
+                // FL FR FC
+                3 -> floatArrayOf(1f, 0f, c) to floatArrayOf(0f, 1f, c)
+                // FL FR BL BR
+                4 -> floatArrayOf(1f, 0f, c, 0f) to floatArrayOf(0f, 1f, 0f, c)
+                // FL FR FC BL BR
+                5 -> floatArrayOf(1f, 0f, c, c, 0f) to floatArrayOf(0f, 1f, c, 0f, c)
+                // FL FR FC LFE BL BR
+                6 -> floatArrayOf(1f, 0f, c, 0f, c, 0f) to floatArrayOf(0f, 1f, c, 0f, 0f, c)
+                // FL FR FC LFE BL BR BC, the back centre goes to both sides at another -3 dB
+                7 -> floatArrayOf(1f, 0f, c, 0f, c, 0f, c * c) to
+                        floatArrayOf(0f, 1f, c, 0f, 0f, c, c * c)
+                // FL FR FC LFE BL BR SL SR
+                else -> floatArrayOf(1f, 0f, c, 0f, c, 0f, c, 0f) to
+                        floatArrayOf(0f, 1f, c, 0f, 0f, c, 0f, c)
+            }
+            val scale = 1f / maxOf(left.sum(), right.sum())
+            for (i in left.indices) {
+                left[i] *= scale
+                right[i] *= scale
+            }
+            return left to right
+        }
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {

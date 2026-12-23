@@ -12,8 +12,6 @@ import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.utils.amapLimited
 import com.lagradost.cloudstream3.mvvm.Resource
-import com.lagradost.cloudstream3.mvvm.debugAssert
-import com.lagradost.cloudstream3.mvvm.debugWarning
 import com.lagradost.cloudstream3.mvvm.launchSafe
 import com.lagradost.cloudstream3.ui.APIRepository
 import com.lagradost.cloudstream3.ui.home.HomeViewModel
@@ -28,7 +26,16 @@ import kotlinx.coroutines.withContext
 
 data class ExpandableSearchList(
     var list: List<SearchResponse>, var currentPage: Int, var hasNext: Boolean,
-)
+) {
+    /** These results with one more page. A page that brings nothing new is the last one */
+    internal fun withPage(
+        items: List<SearchResponse>, page: Int, pageHasNext: Boolean
+    ): ExpandableSearchList {
+        // Never two items with the same url, that makes the recyclerview misbehave
+        val merged = (list + items).distinctBy { it.url }
+        return ExpandableSearchList(merged, page, pageHasNext && merged.size > list.size)
+    }
+}
 
 const val SEARCH_HISTORY_KEY = "search_history"
 
@@ -57,16 +64,25 @@ class SearchViewModel : ViewModel() {
     fun clearSearch() {
         _searchResponse.postValue(Resource.Success(ExpandableSearchList(emptyList(), 0, false)))
         _currentSearch.postValue(emptyMap())
-        expandableSearches.clear()
+        synchronized(expandableSearches) { expandableSearches.clear() }
     }
 
     var lastQuery: String? = null
 
     /** Save which providers can searched again and which search result page they are on.
      * Maps provider name to search list.
+     * Up to [MAX_CONCURRENT_SEARCHES] threads add to it, only use it inside synchronized.
      * @see [HomeViewModel.expandable] */
     private val expandableSearches: MutableMap<String, ExpandableSearchList> = mutableMapOf()
 
+    /**
+     * The results as they are now, for the ui. It got the map itself before, and reading that
+     * on the main thread while an extension answered crashed the app.
+     */
+    private fun searchSnapshot(): Map<String, ExpandableSearchList> =
+        synchronized(expandableSearches) { LinkedHashMap(expandableSearches) }
+
+    @Volatile
     private var currentSearchIndex = 0
     private var onGoingSearch: Job? = null
 
@@ -125,54 +141,46 @@ class SearchViewModel : ViewModel() {
 
     // ExpandableHomepageList because the home adapter is reused in the search fragment
     suspend fun expandAndReturn(name: String): HomeViewModel.ExpandableHomepageList? {
-        if (lock.contains(name)) return null
         val query = lastQuery ?: return null
+        val searchIndex = currentSearchIndex
         val repo = repos.find { it.name == name } ?: return null
-
-        lock += name
-
-        expandableSearches[name]?.let { current ->
-            debugAssert({ !current.hasNext }) {
-                "Expand called when not needed"
-            }
-
-            val nextPage = current.currentPage + 1
-            val next = repo.search(query, nextPage)
-            if (next is Resource.Success) {
-                val nextValue = next.value
-                expandableSearches[name]?.apply {
-                    this.hasNext = nextValue.hasNext
-                    this.currentPage = nextPage
-
-                    debugWarning({ nextValue.items.any { outer -> this.list.any { it.url == outer.url } } }) {
-                        "Expanded search contained an item that was previously already in the list.\nQuery = $query, ${nextValue.items} = ${this.list}"
-                    }
-
-                    // just to be sure we are not adding the same shit for some reason
-                    // Avoids weird behavior in the recyclerview by recreating the list
-                    this.list = (this.list + nextValue.items).distinctBy { it.url }
-                } ?: debugWarning {
-                    "Expanded an item not in search load named $name, current list is ${expandableSearches.keys}"
-                }
-            } else {
-                current.hasNext = false
-            }
-
-            _searchResponse.postValue(Resource.Success(bundleSearch(expandableSearches)))
-            _currentSearch.postValue(expandableSearches)
+        synchronized(lock) {
+            if (!lock.add(name)) return null
         }
 
-        lock -= name
+        try {
+            val current = synchronized(expandableSearches) { expandableSearches[name] } ?: return null
+            if (current.hasNext) {
+                val nextPage = current.currentPage + 1
+                val next = repo.search(query, nextPage)
+                synchronized(expandableSearches) {
+                    // Something else was searched meanwhile, these are results of the old search
+                    if (searchIndex != currentSearchIndex) return null
+                    expandableSearches[name] = if (next is Resource.Success) {
+                        current.withPage(next.value.items, nextPage, next.value.hasNext)
+                    } else {
+                        current.copy(hasNext = false)
+                    }
+                }
 
-        val item = expandableSearches[name] ?: return null
-        return HomeViewModel.ExpandableHomepageList(
-            HomePageList(name, item.list),
-            item.currentPage,
-            item.hasNext
-        )
+                val results = searchSnapshot()
+                _searchResponse.postValue(Resource.Success(bundleSearch(results)))
+                _currentSearch.postValue(results)
+            }
+
+            val item = synchronized(expandableSearches) { expandableSearches[name] } ?: return null
+            return HomeViewModel.ExpandableHomepageList(
+                HomePageList(name, item.list),
+                item.currentPage,
+                item.hasNext
+            )
+        } finally {
+            // Also when the request is cancelled, else this row can never load more again
+            synchronized(lock) { lock -= name }
+        }
     }
 
-    private fun bundleSearch(lists: MutableMap<String, ExpandableSearchList>): ExpandableSearchList {
+    private fun bundleSearch(lists: Map<String, ExpandableSearchList>): ExpandableSearchList {
         if (lists.size == 1) {
             return lists.values.first()
         }
@@ -227,7 +235,7 @@ class SearchViewModel : ViewModel() {
 
             _searchResponse.postValue(Resource.Loading())
             _currentSearch.postValue(emptyMap())
-            expandableSearches.clear()
+            synchronized(expandableSearches) { expandableSearches.clear() }
 
             lastQuery = query
 
@@ -238,22 +246,23 @@ class SearchViewModel : ViewModel() {
                     // Skip the request if a newer search started while this one was queued
                     if (currentSearchIndex != currentIndex) return@amapLimited
                     val search = if (isQuickSearch) a.quickSearch(query) else a.search(query, 1)
-                    if (currentSearchIndex != currentIndex) return@amapLimited
-                    if (search is Resource.Success) {
-                        val searchValue = search.value
-                        expandableSearches[a.name] =
-                            ExpandableSearchList(searchValue.items, 1, searchValue.hasNext)
+                    synchronized(expandableSearches) {
+                        if (currentSearchIndex != currentIndex) return@amapLimited
+                        if (search is Resource.Success) {
+                            val searchValue = search.value
+                            expandableSearches[a.name] =
+                                ExpandableSearchList(searchValue.items, 1, searchValue.hasNext)
+                        }
+                        // Inside the lock, so an older state is never posted after a newer one
+                        _currentSearch.postValue(LinkedHashMap(expandableSearches))
                     }
-
-                    _currentSearch.postValue(expandableSearches)
                 }
 
                 if (currentSearchIndex != currentIndex) return@withContext // this should prevent rewrite of existing data bug
 
-                _currentSearch.postValue(expandableSearches)
-                val list = bundleSearch(expandableSearches)
-
-                _searchResponse.postValue(Resource.Success(list))
+                val results = searchSnapshot()
+                _currentSearch.postValue(results)
+                _searchResponse.postValue(Resource.Success(bundleSearch(results)))
             }
         }
 }

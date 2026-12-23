@@ -86,6 +86,7 @@ import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.mvvm.observe
 import com.lagradost.cloudstream3.mvvm.observeNullable
 import com.lagradost.cloudstream3.network.initClient
+import com.lagradost.cloudstream3.plugins.ExtensionPopupGuard
 import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.plugins.PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins
 import com.lagradost.cloudstream3.plugins.PluginManager.loadSinglePlugin
@@ -116,6 +117,7 @@ import com.lagradost.cloudstream3.ui.result.START_ACTION_RESUME_LATEST
 import com.lagradost.cloudstream3.ui.result.SyncViewModel
 import com.lagradost.cloudstream3.ui.search.SearchFragment
 import com.lagradost.cloudstream3.ui.search.SearchResultBuilder
+import com.lagradost.cloudstream3.ui.settings.ApkUpdater
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
@@ -197,6 +199,19 @@ import kotlin.reflect.full.createInstance
 import kotlin.system.exitProcess
 
 class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCallback {
+    override fun startActivity(intent: Intent) {
+        if (!ExtensionPopupGuard.blocksLaunch(this, intent)) super.startActivity(intent)
+    }
+
+    override fun startActivity(intent: Intent, options: Bundle?) {
+        if (!ExtensionPopupGuard.blocksLaunch(this, intent)) super.startActivity(intent, options)
+    }
+
+    override fun getSystemService(name: String): Any? {
+        if (name == WINDOW_SERVICE) ExtensionPopupGuard.onWindowManagerRequested(this)
+        return super.getSystemService(name)
+    }
+
     companion object {
         var activityResultLauncher: ActivityResultLauncher<Intent>? = null
 
@@ -237,6 +252,8 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         fun deleteFileOnExit(file: File) {
             filesToDelete = filesToDelete + file.path
         }
+
+        private var hasDeletedLeftovers = false
 
         /**
          * Setting this will automatically enter the query in the search
@@ -715,6 +732,25 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             }
 
         builder.show().setDefaultFocus()
+    }
+
+    /**
+     * What [deleteFileOnExit] should have deleted. The app on a TV exits with exitProcess, and
+     * Android can end it at any time, so [onDestroy] often never runs and the files stay.
+     */
+    private fun deleteLeftoverFiles() {
+        // Once per process, before the first video: after that the cache is in use
+        if (hasDeletedLeftovers) return
+        hasDeletedLeftovers = true
+        // Renaming is instant, so a video that starts right away already gets a new folder
+        val old = File(cacheDir, "exoplayer_old")
+        File(cacheDir, "exoplayer").renameTo(old)
+        val context = applicationContext
+        ioSafe {
+            old.deleteRecursively()
+            // The installer may still need one that was downloaded just now
+            ApkUpdater.deleteOldUpdates(context, olderThanMs = 60 * 60 * 1000L)
+        }
     }
 
     override fun onDestroy() {
@@ -2007,6 +2043,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             loadCache()
             File(filesDir, "exoplayer").deleteRecursively() // old cache
             deleteFileOnExit(File(cacheDir, "exoplayer"))   // current cache
+            deleteLeftoverFiles()
         } catch (e: Exception) {
             logError(e)
         }

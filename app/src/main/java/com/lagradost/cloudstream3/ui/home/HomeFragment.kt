@@ -26,6 +26,7 @@ import androidx.fragment.app.activityViewModels
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.lagradost.cloudstream3.plugins.ExtensionPopupGuard
 import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.getActivity
 import com.google.android.material.bottomsheet.BottomSheetBehavior
@@ -527,7 +528,9 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                             settingsIcon.setOnClickListener {
                                 try {
                                     val activityContext = it.context.getActivity() ?: it.context
-                                    pluginInstance.openSettings?.invoke(activityContext)
+                                    ExtensionPopupGuard.userOpened {
+                                        pluginInstance.openSettings?.invoke(activityContext)
+                                    }
                                 } catch (e: Throwable) {
                                     logError(e)
                                 }
@@ -793,7 +796,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                 if (openSettings != null) {
                     try {
                         val activityContext = view.context.getActivity() ?: view.context
-                        openSettings.invoke(activityContext)
+                        ExtensionPopupGuard.userOpened { openSettings.invoke(activityContext) }
                     } catch (e: Throwable) {
                         logError(e)
                     }

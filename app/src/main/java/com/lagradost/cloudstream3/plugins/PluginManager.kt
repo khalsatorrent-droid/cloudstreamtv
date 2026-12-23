@@ -67,6 +67,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.io.InputStreamReader
+import java.util.Collections
 
 // Different keys for local and not since local can be removed at any time without app knowing, hence the local are getting rebuilt on every app start
 const val PLUGINS_KEY = "PLUGINS_KEY"
@@ -302,7 +303,7 @@ object PluginManager {
             "Outdated plugins: ${outdatedPlugins.filter { it.isOutdated }}"
         }
 
-        val updatedPlugins = mutableListOf<String>()
+        val updatedPlugins = Collections.synchronizedList(mutableListOf<String>())
 
         outdatedPlugins.amap { pluginData ->
             if (pluginData.isDisabled) {
@@ -357,7 +358,7 @@ object PluginManager {
     ) {
         assertNonRecursiveCallstack()
 
-        val newDownloadPlugins = mutableListOf<String>()
+        val newDownloadPlugins = Collections.synchronizedList(mutableListOf<String>())
         val urls = (getKey<Array<RepositoryData>>(REPOSITORIES_KEY)
             ?: emptyArray()) + PREBUILT_REPOSITORIES
         val onlinePlugins = urls.toList().amap {
@@ -638,11 +639,6 @@ object PluginManager {
             // Sets with the proper version
             setPluginData(data.copy(version = version))
 
-            if (plugins.containsKey(filePath)) {
-                Log.i(TAG, "Plugin with name $name already exists")
-                return true
-            }
-
             pluginInstance.filename = file.absolutePath
             if (manifest.requiresResources) {
                 Log.d(TAG, "Loading resources for ${data.internalName}")
@@ -659,7 +655,13 @@ object PluginManager {
                     context.resources.configuration
                 )
             }
+            // One step: extensions load in parallel, and the same one could be started twice
+            // (at startup and by the updater), which added all of its providers twice
             synchronized(plugins) {
+                if (plugins.containsKey(filePath)) {
+                    Log.i(TAG, "Plugin with name $name already exists")
+                    return true
+                }
                 plugins[filePath] = pluginInstance
             }
             synchronized(classLoaders) {
@@ -668,13 +670,14 @@ object PluginManager {
             synchronized(urlPlugins) {
                 urlPlugins[data.url ?: filePath] = pluginInstance
             }
+            // Before load, that is where most of them open their popups
+            ExtensionPopupGuard.hasExtensions = true
             if (pluginInstance is Plugin) {
-                pluginInstance.load(ExtensionPopupGuard.wrap(context, data.internalName))
+                pluginInstance.load(context)
             } else {
                 pluginInstance.load()
             }
             Log.i(TAG, "Loaded plugin ${data.internalName} successfully")
-            currentlyLoading = null
             true
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to load $file: ${Log.getStackTraceString(e)}")
@@ -683,10 +686,38 @@ object PluginManager {
                 context.getString(R.string.plugin_load_fail).format(fileName),
                 Toast.LENGTH_LONG
             )
-            currentlyLoading = null
             false
+        } finally {
+            currentlyLoading = null
         }
     }
+
+    /**
+     * File name of the extension that has code in [stack], null when only the app and Android run.
+     * Extensions often share package names with the app, so their class loader decides.
+     */
+    internal fun findExtensionName(stack: Array<StackTraceElement>): String? {
+        val loaders = synchronized(classLoaders) { classLoaders.toList() }
+        if (loaders.isEmpty()) return null
+        val appLoader = PluginManager::class.java.classLoader ?: return null
+        val names = stack.mapTo(LinkedHashSet()) { it.className }
+        for (name in names) {
+            if (SYSTEM_PACKAGES.any { name.startsWith(it) }) continue
+            // Class loaders ask their parent first, so a class the app has too is the app's
+            if (runCatching { appLoader.loadClass(name) }.isSuccess) continue
+            loaders.firstOrNull { (loader, _) ->
+                runCatching { loader.loadClass(name).classLoader === loader }.getOrDefault(false)
+            }?.let { (_, plugin) ->
+                return File(plugin.filename ?: name).nameWithoutExtension
+            }
+        }
+        return null
+    }
+
+    private val SYSTEM_PACKAGES = listOf(
+        "java.", "javax.", "android.", "androidx.", "kotlin.", "kotlinx.", "dalvik.",
+        "com.android.", "com.google.android.", "sun.", "libcore."
+    )
 
     fun unloadPlugin(absolutePath: String) {
         Log.i(TAG, "Unloading plugin: $absolutePath")
@@ -851,7 +882,7 @@ object PluginManager {
                 }
         }.distinctBy { it.onlineData.plugin.url }
 
-        val updatedPlugins = mutableListOf<String>()
+        val updatedPlugins = Collections.synchronizedList(mutableListOf<String>())
 
         allPlugins.amap { pluginData ->
             if (pluginData.isDisabled) {
@@ -861,9 +892,9 @@ object PluginManager {
                 )
                 unloadPlugin(pluginData.savedData.filePath)
             } else {
+                // Only replaced once the new one is there. It was deleted first, so without
+                // internet (or with the repository down) every extension was gone
                 val existingFile = File(pluginData.savedData.filePath)
-                if (existingFile.exists()) existingFile.delete()
-
                 if (downloadPlugin(
                         activity,
                         pluginData.onlineData.plugin.url,

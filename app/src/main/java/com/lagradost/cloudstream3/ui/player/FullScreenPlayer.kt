@@ -667,7 +667,7 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
     private fun showSpeedDialog() {
         onPlayerInteraction()
         val act = activity ?: return
-        val isPlaying = player.getIsPlaying()
+        val isPlaying = player.isMeantToPlay()
         player.handleEvent(CSPlayerEvent.Pause, PlayerEventSource.UI)
 
         val binding: SpeedDialogBinding = SpeedDialogBinding.inflate(
@@ -1674,7 +1674,7 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
     private fun toggleEpisodesOverlay(show: Boolean) {
         if (show) onPlayerInteraction()
         if (show && !isShowingEpisodeOverlay) {
-            previousPlayStatus = player.getIsPlaying()
+            previousPlayStatus = player.isMeantToPlay()
             player.handleEvent(CSPlayerEvent.Pause)
             showEpisodesOverlay()
             isShowingEpisodeOverlay = true

@@ -631,6 +631,10 @@ class ResultViewModel2 : ViewModel() {
                 val episodes =
                     allEpisodes[index] ?: return@mapNotNull null // this should never happened
 
+                if (episodes.isEmpty()) {
+                    return@mapNotNull null
+                }
+
                 // fast case
                 val EPISODE_RANGE_OVERLOAD = EPISODE_RANGE_SIZE + 10
                 if (episodes.size <= EPISODE_RANGE_OVERLOAD) {
@@ -641,10 +645,6 @@ class ResultViewModel2 : ViewModel() {
                             episodes.minOf { it.episode },
                             episodes.maxOf { it.episode })
                     )
-                }
-
-                if (episodes.isEmpty()) {
-                    return@mapNotNull null
                 }
 
                 val list = mutableListOf<EpisodeRange>()
@@ -1339,12 +1339,15 @@ class ResultViewModel2 : ViewModel() {
         }
     }
 
-    private fun getEpisodesIdsBySeason(season: Int): HashMap<Int, Array<String>> {
+    /** All episodes before [season], and those of [season] up to [lastEpisode] */
+    private fun getEpisodesIdsBySeason(season: Int, lastEpisode: Int): HashMap<Int, Array<String>> {
         val result = currentEpisodes.entries
             .asSequence()
             .filter { it.key.season <= season && it.key.dubStatus == preferDubStatus }
             .flatMap { entry ->
-                entry.value.asSequence().map { entry.key.season to it.id.toString() }
+                entry.value.asSequence()
+                    .filter { entry.key.season < season || it.episode <= lastEpisode }
+                    .map { entry.key.season to it.id.toString() }
             }
             .groupBy({ it.first }, { it.second })
             .mapValues { (_, ids) -> ids.toTypedArray() }
@@ -1592,12 +1595,12 @@ class ResultViewModel2 : ViewModel() {
                     }
                     val watchState =
                         if (getVideoWatchState(click.data.id) == VideoWatchState.Watched) VideoWatchState.None else VideoWatchState.Watched
-                    val seasons = getEpisodesIdsBySeason(clickSeason)
+                    // By episode number and not by position in the list: seasons can start at
+                    // another number (anime) or have gaps, which marked the wrong episodes or
+                    // failed when the number is larger than the list
+                    val seasons = getEpisodesIdsBySeason(clickSeason, clickEpisode)
 
-                    seasons.keys.forEach { currentSeason ->
-                        var episodeIds = seasons[currentSeason] ?: emptyArray()
-                        if (currentSeason == clickSeason) episodeIds =
-                            episodeIds.sliceArray(0 until clickEpisode)
+                    seasons.values.forEach { episodeIds ->
                         markEpisodes(editor, episodeIds, watchState)
                     }
                     editor.apply()
@@ -2535,8 +2538,8 @@ class ResultViewModel2 : ViewModel() {
                     val episode =
                         autostart.id?.let { id -> all.firstOrNull { it.id == id } }
                             ?: autostart.episode?.let { ep ->
-                                currentEpisodes[currentIndex]?.firstOrNull { it.episode == ep && it.season == autostart.episode }
-                                    ?: all.firstOrNull { it.episode == ep && it.season == autostart.episode }
+                                currentEpisodes[currentIndex]?.firstOrNull { it.episode == ep && it.season == autostart.season }
+                                    ?: all.firstOrNull { it.episode == ep && it.season == autostart.season }
                             }
                             ?: return@launchSafe
                     handleAction(
