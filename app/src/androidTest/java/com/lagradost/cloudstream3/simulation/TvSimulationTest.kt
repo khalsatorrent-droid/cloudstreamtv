@@ -4,11 +4,14 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Base64
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.lifecycle.ViewModelProvider
 import androidx.navigation.fragment.NavHostFragment
@@ -183,15 +186,39 @@ class TvSimulationTest {
         meter.memory("start")
         meter.measure("home settles") { SystemClock.sleep(5000) }
 
+        /** How long the posters on the screen take to be there after the last button press */
+        fun posters(name: String) {
+            val start = SystemClock.uptimeMillis()
+            var first = -1
+            var empty: Int
+            do {
+                empty = onMain {
+                    fun count(view: View): Int = when {
+                        !view.isShown || !view.getGlobalVisibleRect(Rect()) -> 0
+                        view is ImageView -> if (view.id == R.id.imageView && view.drawable == null) 1 else 0
+                        view is ViewGroup -> (0 until view.childCount).sumOf { count(view.getChildAt(it)) }
+                        else -> 0
+                    }
+                    count(navHost.requireView())
+                }
+                if (first < 0) first = empty
+                if (empty > 0) SystemClock.sleep(50)
+            } while (empty > 0 && SystemClock.uptimeMillis() - start < 15_000)
+            log("RESULT posters $name | $first empty at first, $empty in the end, after ${SystemClock.uptimeMillis() - start} ms")
+        }
+
         // ---- Home
         fun destination() = navHost.navController.currentDestination?.id
         picture("home")
         step("home") {
             meter.measure("home down") { press(KeyEvent.KEYCODE_DPAD_DOWN, 24, 170) }
+            posters("down")
             meter.measure("home right") { press(KeyEvent.KEYCODE_DPAD_RIGHT, 45, 90) }
             meter.measure("home left") { press(KeyEvent.KEYCODE_DPAD_LEFT, 20, 90) }
             meter.measure("home up") { press(KeyEvent.KEYCODE_DPAD_UP, 18, 120) }
+            posters("up")
             meter.measure("home down again") { press(KeyEvent.KEYCODE_DPAD_DOWN, 16, 120) }
+            posters("down again")
         }
 
         meter.memory("home")

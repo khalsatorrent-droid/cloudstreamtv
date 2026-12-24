@@ -215,6 +215,13 @@ open class HomeChildItemAdapter(
             rows.prepareViews(
                 sharedPool, HomeChildItemAdapter(id = 0, clickCallback = {}), CONTENT, SPARE_POSTERS
             )
+            // and their "See all" tiles
+            rows.prepareViews(
+                sharedPool,
+                HomeChildItemAdapter(id = 0, showExpandTile = true, clickCallback = {}),
+                HEADER,
+                4
+            )
         }
 
         private var preparedFor = WeakReference<Context>(null)
