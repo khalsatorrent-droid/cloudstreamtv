@@ -148,6 +148,12 @@ class TvSimulationTest {
         waitFor("the app to open") { activity != null && activity!!.hasWindowFocus() }
         log("RESULT start | window after ${SystemClock.elapsedRealtime() - start} ms")
         val home = R.id.navigation_home
+        // Without any extension file the app opens the screen to add some
+        SystemClock.sleep(500)
+        onMain {
+            val nav = navHost.navController
+            if (nav.currentDestination?.id != home && !nav.popBackStack(home, false)) nav.navigate(home)
+        }
         step("home rows") {
             try {
                 waitFor("the home rows", 40_000) {
