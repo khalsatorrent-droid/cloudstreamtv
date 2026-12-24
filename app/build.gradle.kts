@@ -224,6 +224,7 @@ android {
     }
 
     lint {
+        textReport = true
         checkReleaseBuilds = false
     }
 
