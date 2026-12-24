@@ -250,8 +250,20 @@ abstract class BaseAdapter<
     private fun getState(holder: ViewHolderState<S>): S? =
         layoutManagerStates[id]?.get(holder.absoluteAdapterPosition) as? S
 
+    /** See [finishState] */
+    var isStateFinal = false
+        private set
+
+    /**
+     * Saves nothing from now on. For a list inside of a row that went into the pool: its views are
+     * given back only when the row is used again, and what they save then is long out of date.
+     */
+    fun finishState() {
+        isStateFinal = true
+    }
+
     private fun setState(holder: ViewHolderState<S>) {
-        if (id == 0) return
+        if (id == 0 || isStateFinal) return
         if (!layoutManagerStates.contains(id)) {
             layoutManagerStates[id] = HashMap()
         }
@@ -368,9 +380,9 @@ abstract class BaseAdapter<
     companion object {
         val layoutManagerStates = hashMapOf<Int, HashMap<Int, Any?>>()
         fun clearImage(image: ImageView?) {
+            // The picture itself stays in the spare view. As long as it is there, it does not have to
+            // be read and decoded again when the same poster scrolls back in
             image?.dispose()
-            // A spare view would keep its picture in memory
-            image?.setImageDrawable(null)
         }
 
         // Use the lowermost MASK_SIZE bits for the custom content,

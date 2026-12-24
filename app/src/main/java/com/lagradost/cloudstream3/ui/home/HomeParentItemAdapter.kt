@@ -77,16 +77,11 @@ open class ParentItemAdapter(
         super.submitList(list?.sortedBy { it.list.list.isEmpty() }, commitCallback)
     }
 
-    /**
-     * A row that is gone gives its posters back, the next row uses them. It kept them, and with
-     * them the adapter of its old place: the saved focus and scroll position of one row then
-     * came back in another one.
-     */
+    /** The place of the row is saved by now. Its posters stay in it until another row needs it */
     override fun onClearView(holder: ViewHolderState<Bundle>) {
-        (holder.view as? HomepageParentBinding)?.homeChildRecyclerview?.apply {
-            clearOnScrollListeners()
-            recycleViews()
-        }
+        val row = (holder.view as? HomepageParentBinding)?.homeChildRecyclerview ?: return
+        row.clearOnScrollListeners()
+        (row.adapter as? HomeChildItemAdapter)?.finishState()
     }
 
     override fun onUpdateContent(
@@ -120,8 +115,12 @@ open class ParentItemAdapter(
         if (binding !is HomepageParentBinding) return
         val info = item.list
         binding.apply {
-            val currentAdapter = homeChildRecyclerview.adapter as? HomeChildItemAdapter
+            // The adapter remembers the place of the row it was made for. With the one of the row
+            // that this view showed before, the focus and scroll position came back in a wrong row
+            val currentAdapter = (homeChildRecyclerview.adapter as? HomeChildItemAdapter)
+                ?.takeUnless { it.isStateFinal }
             if (currentAdapter == null) {
+                homeChildRecyclerview.recycleViews()
                 homeChildRecyclerview.setRecycledViewPool(HomeChildItemAdapter.sharedPool)
                 homeChildRecyclerview.adapter = HomeChildItemAdapter(
                     id = id + position + 100,

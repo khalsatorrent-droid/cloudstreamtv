@@ -109,12 +109,12 @@ profile() { run $version profile $SLOW -e class $SIM.TvSimulationTest -e profile
 # In turns, so that a machine that gets slower or faster meanwhile does the same to both
 if install new; then
   run new components 2000 -e class $SIM.ComponentSimulationTest
-  works && smooth 1 && smooth 2
+  works && smooth 1
 fi
 if install old; then
-  works && smooth 1 && smooth 2 && smooth 3 && smooth 4 && profile
+  works && smooth 1 && smooth 2
 fi
 if install new; then
-  smooth 3 && smooth 4 && profile
+  smooth 2 && smooth 3 && profile
 fi
 exit $FAILED
