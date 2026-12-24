@@ -20,6 +20,7 @@ import com.lagradost.cloudstream3.syncproviders.SyncAPI
 import com.lagradost.cloudstream3.syncproviders.SyncIdName
 import com.lagradost.cloudstream3.ui.SyncWatchType
 import com.lagradost.cloudstream3.ui.library.ListSorting
+import com.lagradost.cloudstream3.utils.StringUtils.encodeUrl
 import com.lagradost.cloudstream3.utils.AppUtils.toJson
 import com.lagradost.cloudstream3.utils.txt
 import kotlinx.serialization.SerialName
@@ -149,7 +150,7 @@ class KitsuApi: SyncAPI() {
     override suspend fun search(auth: AuthData?, query: String): List<SyncSearchResult>? {
         val auth = auth?.token?.accessToken ?: return null
         val animeSelectedFields = arrayOf("titles","canonicalTitle","posterImage","episodeCount")
-        val url = "$apiUrl/anime?filter[text]=$query&page[limit]=$KITSU_MAX_SEARCH_LIMIT&fields[anime]=${animeSelectedFields.joinToString(",")}"
+        val url = "$apiUrl/anime?filter[text]=${query.encodeUrl()}&page[limit]=$KITSU_MAX_SEARCH_LIMIT&fields[anime]=${animeSelectedFields.joinToString(",")}"
 
         val res = app.get(
             url, headers = mapOf(
@@ -210,8 +211,9 @@ class KitsuApi: SyncAPI() {
             studio = null,
             genres = null,
             trailers = null,
-            startDate = LocalDate.parse(anime.startDate).toEpochDay(),
-            endDate = LocalDate.parse(anime.endDate).toEpochDay(),
+            startDate = parseDay(anime.startDate),
+            // Missing for everything that still airs, which made the whole page fail
+            endDate = parseDay(anime.endDate),
             recommendations = null,
             nextSeason =null,
             prevSeason = null,
@@ -254,14 +256,14 @@ class KitsuApi: SyncAPI() {
 
     suspend fun getAnimeIdByTitle(title: String): String? {
         val animeSelectedFields = arrayOf("titles","canonicalTitle")
-        val url = "$apiUrl/anime?filter[text]=$title&page[limit]=$KITSU_MAX_SEARCH_LIMIT&fields[anime]=${animeSelectedFields.joinToString(",")}"
+        val url = "$apiUrl/anime?filter[text]=${title.encodeUrl()}&page[limit]=$KITSU_MAX_SEARCH_LIMIT&fields[anime]=${animeSelectedFields.joinToString(",")}"
 
         val res = app.get(url, interceptor = apiFallbackInterceptor).parsed<KitsuResponse>()
         return res.data.firstOrNull()?.id
     }
 
     override fun urlToId(url: String): String? =
-        Regex("""/anime/((.*)/|(.*))""").find(url)?.groupValues?.first()
+        Regex("""/anime/(\d+)""").find(url)?.groupValues?.get(1)
 
     override suspend fun updateStatus(
         auth : AuthData?,
@@ -272,7 +274,8 @@ class KitsuApi: SyncAPI() {
             auth ?: return false,
             id.toIntOrNull() ?: return false,
             fromIntToAnimeStatus(newStatus.status),
-            newStatus.score?.toInt(20),
+            // Kitsu rates from 1 to 10 in halves, and refuses the whole change for a 0
+            newStatus.score?.toInt(20)?.takeIf { it >= 2 },
             newStatus.watchedEpisodes
         )
     }
@@ -442,8 +445,11 @@ class KitsuApi: SyncAPI() {
 
         while (true) {
             val data: KitsuResponse = getKitsuAnimeListSlice(token, url)
+            val included = data.included.orEmpty()
+            val includedById = included.associateBy { it.id }
             data.data.forEachIndexed { index, value ->
-                value.anime = data.included?.get(index)
+                value.anime = value.relationships?.anime?.data?.id?.let { includedById[it] }
+                    ?: included.getOrNull(index)
             }
 
             fullList.addAll(data.data)
@@ -497,7 +503,9 @@ class KitsuApi: SyncAPI() {
             return LibraryItem(
                 canonicalTitle ?: titles?.enJp ?: titles?.jaJp.orEmpty(),
                 "https://kitsu.app/anime/${animeId}/",
-                this.id,
+                // The status is read and changed with the id of the anime. With the id of the
+                // entry in the list it was the status of some other anime
+                animeId ?: this.id,
                 this.attributes.progress,
                 numEpisodes,
                 Score.from(this.attributes.ratingTwenty, 20),
@@ -569,6 +577,12 @@ class KitsuApi: SyncAPI() {
     @Serializable
     data class KitsuRelationshipsAnime(
         @JsonProperty("links") @SerialName("links") val links: KitsuLinks?,
+        @JsonProperty("data") @SerialName("data") val data: KitsuRelationshipsData? = null,
+    )
+
+    @Serializable
+    data class KitsuRelationshipsData(
+        @JsonProperty("id") @SerialName("id") val id: String? = null,
     )
 
     @Serializable
@@ -608,6 +622,14 @@ class KitsuApi: SyncAPI() {
 
     companion object {
         const val KITSU_CACHED_LIST: String = "kitsu_cached_list"
+
+        private fun parseDay(day: String?): Long? = try {
+            day?.let { LocalDate.parse(it) }
+                ?.atStartOfDay(ZoneId.systemDefault())?.toInstant()?.toEpochMilli()
+        } catch (_: RuntimeException) {
+            null
+        }
+
         private fun parseDateLong(string: String?): Long? {
             return try {
                 SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.getDefault()).parse(

@@ -19,14 +19,15 @@ import com.lagradost.cloudstream3.syncproviders.SyncAPI
 import com.lagradost.cloudstream3.syncproviders.SyncIdName
 import com.lagradost.cloudstream3.ui.SyncWatchType
 import com.lagradost.cloudstream3.ui.library.ListSorting
+import com.lagradost.cloudstream3.utils.StringUtils.encodeUrl
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
 import com.lagradost.cloudstream3.utils.AppUtils.toJson
 import com.lagradost.cloudstream3.utils.txt
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.text.SimpleDateFormat
-import java.time.Instant
-import java.time.format.DateTimeFormatter
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 
@@ -104,7 +105,7 @@ class MALApi : SyncAPI() {
 
     override suspend fun search(auth: AuthData?, query: String): List<SyncAPI.SyncSearchResult>? {
         val auth = auth?.token?.accessToken ?: return null
-        val url = "$apiUrl/v2/anime?q=$query&limit=$MAL_MAX_SEARCH_LIMIT"
+        val url = "$apiUrl/v2/anime?q=${query.encodeUrl()}&limit=$MAL_MAX_SEARCH_LIMIT"
         val res = app.get(
             url, headers = mapOf(
                 "Authorization" to "Bearer $auth",
@@ -123,7 +124,7 @@ class MALApi : SyncAPI() {
     }
 
     override fun urlToId(url: String): String? =
-        Regex("""/anime/((.*)/|(.*))""").find(url)!!.groupValues.first()
+        Regex("""/anime/(\d+)""").find(url)?.groupValues?.get(1)
 
     override suspend fun updateStatus(
         auth: AuthData?,
@@ -449,13 +450,11 @@ class MALApi : SyncAPI() {
                 null,
                 null,
                 plot = this.node.synopsis,
+                // "2020", "2020-04" or "2020-04-05". A day alone is no point in time, so this
+                // always failed before and the library could not be sorted by release date
                 releaseDate = if (this.node.startDate == null) null else try {
-                    Date.from(
-                        Instant.from(
-                            DateTimeFormatter.ofPattern(if (this.node.startDate.length == 4) "yyyy" else if (this.node.startDate.length == 7) "yyyy-MM" else "yyyy-MM-dd")
-                                .parse(this.node.startDate)
-                        )
-                    )
+                    val date = this.node.startDate + "-01-01".drop(maxOf(0, this.node.startDate.length - 4))
+                    Date.from(LocalDate.parse(date).atStartOfDay(ZoneId.systemDefault()).toInstant())
                 } catch (_: RuntimeException) {
                     null
                 }
