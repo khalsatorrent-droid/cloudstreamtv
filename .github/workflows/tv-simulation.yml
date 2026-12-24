@@ -57,6 +57,7 @@ jobs:
 
     - name: Build the version to compare with
       run: |
+        [ -e ci/simulate-new-only ] && exit 0
         mkdir -p /tmp/keep && cp -r app/src/androidTest app/build.gradle.kts /tmp/keep/
         git checkout --force "$(git rev-parse "origin/${{ inputs.compare || 'master' }}" 2>/dev/null || echo '${{ inputs.compare }}')"
         rm -rf app/src/androidTest/assets
