@@ -70,6 +70,34 @@ import kotlin.math.roundToInt
 
 private const val SUBTITLE_DELAY_BUNDLE_KEY = "subtitle_delay"
 
+/** Time between two seeks while a button is held */
+private const val HELD_SEEK_INTERVAL_MS = 250L
+
+/** Seek of the fast forward and rewind buttons, same as CSPlayerEvent.SeekForward */
+private const val MEDIA_KEY_SEEK_MS = 30_000L
+
+private val SELECT_KEYS = setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER)
+
+/** Buttons that switch something, holding them must not do it again and again */
+private val ONCE_PER_PRESS_KEYS = setOf(
+    KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_N,
+    KeyEvent.KEYCODE_NUMPAD_2, KeyEvent.KEYCODE_CHANNEL_UP,
+    KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_B,
+    KeyEvent.KEYCODE_NUMPAD_1, KeyEvent.KEYCODE_CHANNEL_DOWN,
+    KeyEvent.KEYCODE_L, KeyEvent.KEYCODE_NUMPAD_7, KeyEvent.KEYCODE_7,
+    KeyEvent.KEYCODE_H,
+    KeyEvent.KEYCODE_M, KeyEvent.KEYCODE_VOLUME_MUTE,
+    KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_NUMPAD_9, KeyEvent.KEYCODE_9,
+    KeyEvent.KEYCODE_O, KeyEvent.KEYCODE_NUMPAD_8, KeyEvent.KEYCODE_8,
+    KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_NUMPAD_3, KeyEvent.KEYCODE_3,
+    KeyEvent.KEYCODE_R, KeyEvent.KEYCODE_NUMPAD_0, KeyEvent.KEYCODE_0,
+    KeyEvent.KEYCODE_C, KeyEvent.KEYCODE_NUMPAD_4, KeyEvent.KEYCODE_4,
+    KeyEvent.KEYCODE_V, KeyEvent.KEYCODE_NUMPAD_5, KeyEvent.KEYCODE_5,
+    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_P, KeyEvent.KEYCODE_SPACE,
+    KeyEvent.KEYCODE_NUMPAD_ENTER,
+    KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS,
+)
+
 // All the UI Logic for the player
 @OptIn(UnstableApi::class)
 open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
@@ -1185,15 +1213,51 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
         playerHostView?.requestUpdateBrightnessOverlayOnNextLayout()
     }
 
-    private fun handleKeyDownEvent(keyCode: Int): Boolean? {
+    /** What a held button still has to seek, see [seekByButton] */
+    private var heldSeekMs = 0L
+    private val heldSeekRunnable = Runnable { finishHeldSeek() }
+
+    /** The button whose press was handled here, the rest of a long press must not reach a view */
+    private var handledKeyCode = 0
+
+    /**
+     * A held button repeats about 20 times a second. Seeking each time empties the decoder just as
+     * often, which a TV stick can not keep up with: the picture froze and the position jumped on
+     * after letting go. The steps are added up and done a few times a second.
+     */
+    private fun seekByButton(timeMs: Long, isRepeat: Boolean) {
+        if (!isRepeat) {
+            finishHeldSeek()
+            player.seekTime(timeMs)
+            return
+        }
+        if (heldSeekMs == 0L) playerBinding?.root?.postDelayed(heldSeekRunnable, HELD_SEEK_INTERVAL_MS)
+        heldSeekMs += timeMs
+    }
+
+    private fun finishHeldSeek() {
+        playerBinding?.root?.removeCallbacks(heldSeekRunnable)
+        val timeMs = heldSeekMs
+        heldSeekMs = 0L
+        if (timeMs != 0L) player.seekTime(timeMs)
+    }
+
+    private fun handleKeyDownEvent(keyCode: Int, isRepeat: Boolean): Boolean? {
+        // Held a little too long these paused and played again, or skipped several episodes
+        if (isRepeat && (keyCode in ONCE_PER_PRESS_KEYS ||
+                    keyCode == handledKeyCode && keyCode in SELECT_KEYS)
+        ) return true
+
         // adb shell input keyevent [INT]
         when (keyCode) {
             KeyEvent.KEYCODE_FORWARD, KeyEvent.KEYCODE_D, KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                player.handleEvent(CSPlayerEvent.SeekForward)
+                if (isRepeat) seekByButton(MEDIA_KEY_SEEK_MS, true)
+                else player.handleEvent(CSPlayerEvent.SeekForward)
             }
 
             KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD, KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                player.handleEvent(CSPlayerEvent.SeekBack)
+                if (isRepeat) seekByButton(-MEDIA_KEY_SEEK_MS, true)
+                else player.handleEvent(CSPlayerEvent.SeekBack)
             }
 
             KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_N, KeyEvent.KEYCODE_NUMPAD_2, KeyEvent.KEYCODE_CHANNEL_UP -> {
@@ -1284,10 +1348,10 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
 
             KeyEvent.KEYCODE_DPAD_LEFT -> {
                 if (!isShowing && !isLocked && !isShowingEpisodeOverlay) {
-                    player.seekTime(-androidTVInterfaceOffSeekTime)
+                    seekByButton(-androidTVInterfaceOffSeekTime, isRepeat)
                     return true
                 } else if (playerBinding?.playerPausePlay?.isFocused == true) {
-                    player.seekTime(-androidTVInterfaceOnSeekTime)
+                    seekByButton(-androidTVInterfaceOnSeekTime, isRepeat)
                     return true
                 } else {
                     return null
@@ -1296,9 +1360,9 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
 
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                 if (!isShowing && !isLocked && !isShowingEpisodeOverlay) {
-                    player.seekTime(androidTVInterfaceOffSeekTime)
+                    seekByButton(androidTVInterfaceOffSeekTime, isRepeat)
                 } else if (playerBinding?.playerPausePlay?.isFocused == true) {
-                    player.seekTime(androidTVInterfaceOnSeekTime)
+                    seekByButton(androidTVInterfaceOnSeekTime, isRepeat)
                 } else {
                     return null
                 }
@@ -1328,6 +1392,8 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
     private fun handleKeyEvent(event: KeyEvent, hasNavigated: Boolean): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             onPlayerInteraction()
+        } else {
+            finishHeldSeek()
         }
 
         if (hasNavigated) {
@@ -1337,7 +1403,9 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
         val keyCode = event.keyCode
 
         if (event.action == KeyEvent.ACTION_DOWN) {
-            val value = handleKeyDownEvent(keyCode)
+            val isRepeat = event.repeatCount > 0
+            val value = handleKeyDownEvent(keyCode, isRepeat)
+            if (!isRepeat) handledKeyCode = if (value == true) keyCode else 0
             if (value != null) {
                 return value
             }
