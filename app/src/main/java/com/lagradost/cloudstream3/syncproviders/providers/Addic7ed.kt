@@ -1,6 +1,6 @@
 package com.lagradost.cloudstream3.syncproviders.providers
 
-import com.lagradost.cloudstream3.utils.StringUtils.encodeUri
+import com.lagradost.cloudstream3.utils.StringUtils.encodeUrl
 import com.lagradost.cloudstream3.AllLanguagesName
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.subtitles.AbstractSubtitleEntities.SubtitleEntity
@@ -43,7 +43,7 @@ class Addic7ed : SubtitleAPI() {
         val seasonNum = query.seasonNumber ?: 0
         val yearNum = query.year ?: 0
         // Encoded: a title with & in it was cut off there
-        val searchQuery = (if (seasonNum > 0) "$title $seasonNum $epNum" else title).encodeUri()
+        val searchQuery = (if (seasonNum > 0) "$title $seasonNum $epNum" else title).encodeUrl()
         var downloadPage = ""
 
         fun newSubtitleEntity (
