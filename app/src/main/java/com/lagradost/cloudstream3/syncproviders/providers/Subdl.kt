@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.syncproviders.providers
 
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.lagradost.cloudstream3.utils.StringUtils.encodeUrl
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.subtitles.AbstractSubtitleEntities
@@ -63,7 +64,8 @@ class SubDlApi : SubtitleAPI() {
     ): List<AbstractSubtitleEntities.SubtitleEntity>? {
         if (auth == null) return null
         val apiKey = auth.token.accessToken ?: return null
-        val queryText = query.query
+        // Encoded: a title with & in it was cut off there
+        val queryText = query.query.encodeUrl()
         val epNum = query.epNumber ?: 0
         val seasonNum = query.seasonNumber ?: 0
         val yearNum = query.year ?: 0

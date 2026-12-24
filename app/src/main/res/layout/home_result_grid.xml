@@ -117,20 +117,12 @@
             tools:visibility="visible" />
     </LinearLayout>
 
-    <FrameLayout
-        android:id="@+id/watch_progress_container"
+    <!-- See SearchResultBuilder, only "Continue watching" needs it -->
+    <ViewStub
+        android:id="@+id/watch_progress_stub"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="center">
-
-        <com.google.android.material.imageview.ShapeableImageView
-            android:id="@+id/search_item_download_play"
-            style="@style/HomePlayUnderlayProgress"
-            />
-        <com.google.android.material.progressindicator.CircularProgressIndicator
-            android:id="@+id/watchProgress"
-            style="@style/HomeCircularProgress"
-            tools:progress="50" />
-
-    </FrameLayout>
+        android:layout_gravity="center"
+        android:inflatedId="@id/watch_progress_container"
+        android:layout="@layout/poster_watch_progress" />
 </androidx.cardview.widget.CardView>

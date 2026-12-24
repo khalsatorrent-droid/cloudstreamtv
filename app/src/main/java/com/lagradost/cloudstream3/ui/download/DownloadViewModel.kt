@@ -39,6 +39,7 @@ import com.lagradost.cloudstream3.utils.downloader.DownloadQueueManager
 import com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager.deleteFilesAndUpdateSettings
 import com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager.downloadDeleteEvent
 import com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager.getDownloadFileInfo
+import com.lagradost.cloudstream3.utils.downloader.VideoDownloadManager.isDownloadStorageAvailable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -229,7 +230,7 @@ class DownloadViewModel : ViewModel() {
             if (!isCurrentlyDownloading) {
                 removeRedundantHeaderKeys(
                     context,
-                    cached,
+                    cached.filter { it.id !in downloadStats.unavailableParents },
                     downloadStats.totalBytesUsedByChild,
                     downloadStats.totalDownloads
                 )
@@ -279,7 +280,9 @@ class DownloadViewModel : ViewModel() {
         val currentBytesUsedByChild: Map<Int, Long>,
         val totalDownloads: Map<Int, Int>,
         /** Parent ID to child ID. Keys to be removed. */
-        val redundantDownloads: List<Pair<Int, Int>>
+        val redundantDownloads: List<Pair<Int, Int>>,
+        /** Have downloads on a drive that is not connected now */
+        val unavailableParents: Set<Int>
     )
 
     private fun calculateDownloadStats(
@@ -293,6 +296,7 @@ class DownloadViewModel : ViewModel() {
         // parentId : downloadsCount
         val totalDownloads = mutableMapOf<Int, Int>()
         val redundantDownloads = mutableListOf<Pair<Int, Int>>()
+        val unavailableParents = mutableSetOf<Int>()
 
         children.forEach { child ->
             val childFile = getDownloadFileInfo(context, child.id)
@@ -302,7 +306,12 @@ class DownloadViewModel : ViewModel() {
                 // DOWNLOAD_EPISODE_CACHE gets created before KEY_DOWNLOAD_INFO in the downloader
                 // leading to valid situations where getDownloadFileInfo is null, but we do not want to remove DOWNLOAD_EPISODE_CACHE
                 if (!DownloadQueueService.isRunning && downloadInstances.value.isEmpty() && DownloadQueueManager.queue.value.isEmpty()) {
-                    redundantDownloads.add(child.parentId to child.id)
+                    // With the USB drive unplugged every download on it was forgotten for good
+                    if (isDownloadStorageAvailable(context, child.id)) {
+                        redundantDownloads.add(child.parentId to child.id)
+                    } else {
+                        unavailableParents.add(child.parentId)
+                    }
                 }
                 return@forEach
             }
@@ -319,7 +328,8 @@ class DownloadViewModel : ViewModel() {
             totalBytesUsedByChild,
             currentBytesUsedByChild,
             totalDownloads,
-            redundantDownloads
+            redundantDownloads,
+            unavailableParents
         )
     }
 

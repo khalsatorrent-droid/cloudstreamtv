@@ -291,10 +291,15 @@ class PlayerGeneratorViewModel : ViewModel() {
      */
     fun stopLoadingLinksInBackground(): Boolean {
         val job = currentJob ?: return false
-        if (!job.isActive || state.loading !is Resource.Success) return false
+        if (!job.isActive) return false
         Log.i(TAG, "stopLoadingLinksInBackground")
         job.cancel()
         currentLoadingEpisodeId = null
+        // After an automatic skip the state still says loading, and the cancelled search
+        // does not get to end it
+        modifyState {
+            if (loading is Resource.Loading) copy(loading = Resource.Success(Unit)) else this
+        }
         return true
     }
 

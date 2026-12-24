@@ -810,6 +810,9 @@ object AppContextUtils {
         val isCastApiAvailable =
             GoogleApiAvailability.getInstance()
                 .isGooglePlayServicesAvailable(applicationContext) == ConnectionResult.SUCCESS
+        // Without them (a Fire TV) all of cast was still loaded, on every start and every resume,
+        // to then find out that it can not be used
+        if (!isCastApiAvailable) return false
 
         try {
             applicationContext?.let {

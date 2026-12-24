@@ -16,6 +16,7 @@ import com.lagradost.cloudstream3.ui.BaseAdapter
 import com.lagradost.cloudstream3.ui.BaseDiffCallback
 import com.lagradost.cloudstream3.ui.ViewHolderState
 import com.lagradost.cloudstream3.ui.newSharedPool
+import com.lagradost.cloudstream3.ui.recycleViews
 import com.lagradost.cloudstream3.ui.result.FOCUS_SELF
 import com.lagradost.cloudstream3.ui.result.setLinearListLayout
 import com.lagradost.cloudstream3.ui.search.SearchClickCallback
@@ -43,7 +44,7 @@ open class ParentItemAdapter(
     diffCallback = BaseDiffCallback(
         itemSame = { a, b -> a.list.name == b.list.name },
         contentSame = { a, b ->
-            a.list.list == b.list.list
+            a.list.list == b.list.list && a.hasNext == b.hasNext
         })
 ) {
     companion object {
@@ -76,6 +77,13 @@ open class ParentItemAdapter(
         super.submitList(list?.sortedBy { it.list.list.isEmpty() }, commitCallback)
     }
 
+    /** The place of the row is saved by now. Its posters stay in it until another row needs it */
+    override fun onClearView(holder: ViewHolderState<Bundle>) {
+        val row = (holder.view as? HomepageParentBinding)?.homeChildRecyclerview ?: return
+        row.clearOnScrollListeners()
+        (row.adapter as? HomeChildItemAdapter)?.finishState()
+    }
+
     override fun onUpdateContent(
         holder: ViewHolderState<Bundle>,
         item: HomeViewModel.ExpandableHomepageList,
@@ -83,7 +91,17 @@ open class ParentItemAdapter(
     ) {
         val binding = holder.view
         if (binding !is HomepageParentBinding) return
-        (binding.homeChildRecyclerview.adapter as? HomeChildItemAdapter)?.submitList(item.list.list)
+        (binding.homeChildRecyclerview.adapter as? HomeChildItemAdapter)?.apply {
+            hasNext = item.hasNext
+            // The click opened the row as it was when it was first shown
+            expandRowCallback = { moreInfoClickCallback.invoke(item) }
+            submitList(item.list.list)
+        }
+        if (isLayout(PHONE or EMULATOR)) {
+            binding.homeChildMoreInfo.setOnClickListener {
+                moreInfoClickCallback.invoke(item)
+            }
+        }
     }
 
     override fun onBindContent(
@@ -97,8 +115,12 @@ open class ParentItemAdapter(
         if (binding !is HomepageParentBinding) return
         val info = item.list
         binding.apply {
-            val currentAdapter = homeChildRecyclerview.adapter as? HomeChildItemAdapter
+            // The adapter remembers the place of the row it was made for. With the one of the row
+            // that this view showed before, the focus and scroll position came back in a wrong row
+            val currentAdapter = (homeChildRecyclerview.adapter as? HomeChildItemAdapter)
+                ?.takeUnless { it.isStateFinal }
             if (currentAdapter == null) {
+                homeChildRecyclerview.recycleViews()
                 homeChildRecyclerview.setRecycledViewPool(HomeChildItemAdapter.sharedPool)
                 homeChildRecyclerview.adapter = HomeChildItemAdapter(
                     id = id + position + 100,

@@ -122,11 +122,11 @@ object TvChannelUtils {
             val uri = ContentUris.withAppendedId(TvContractCompat.PreviewPrograms.CONTENT_URI, id)
             try {
                 val rowsDeleted = context.contentResolver.delete(uri, null, null)
-                if (rowsDeleted > 0) {
-                    context.removeProgramId(id) // Remove from persistent list
-                } else {
+                if (rowsDeleted <= 0) {
                     Log.w("ProgramDelete", "No program found for ID: $id")
                 }
+                // Also when it was already gone, else it is looked for again every time
+                context.removeProgramId(id) // Remove from persistent list
             } catch (e: Exception) {
                 Log.e("ProgramDelete", "Failed to delete program ID: $id", e)
             }

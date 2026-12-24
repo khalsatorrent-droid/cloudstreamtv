@@ -9,6 +9,8 @@ import com.lagradost.cloudstream3.ui.result.ResultEpisode
 import com.lagradost.cloudstream3.utils.AppContextUtils.html
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -150,6 +152,11 @@ class RepoLinkGenerator(
                 }
             }
         )
+
+        // loadLinks above also returns when this search is cancelled (the TV stops it once a video
+        // plays, or the player is closed). Only some of the sources are known then, and marked as
+        // complete the others were not looked for again in the next 20 minutes
+        currentCoroutineContext().ensureActive()
 
         synchronized(currentCache) {
             currentCache.saturated = currentCache.linkCache.isNotEmpty()

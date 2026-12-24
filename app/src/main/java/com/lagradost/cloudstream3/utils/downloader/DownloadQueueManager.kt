@@ -137,11 +137,11 @@ object DownloadQueueManager {
 
     private fun reorder(downloadQueueWrapper: DownloadQueueWrapper, newPosition: Int) {
         _queue.update { localQueue ->
-            val newIndex = newPosition.coerceIn(0, localQueue.size)
             val id = downloadQueueWrapper.id
 
             val newQueue = localQueue.filter { it.id != id }.toMutableList().apply {
-                this.add(newIndex, downloadQueueWrapper)
+                // The size without the moved item, moving one to the very end crashed
+                this.add(newPosition.coerceIn(0, size), downloadQueueWrapper)
             }.toTypedArray()
 
             newQueue
@@ -168,6 +168,11 @@ object DownloadQueueManager {
             )
         )
         downloadStatus[id] = status
+    }
+
+    /** Starts the service when something is waiting in the queue */
+    fun startIfNeeded(context: Context) {
+        if (queue.value.isNotEmpty()) startQueueService(context)
     }
 
     private fun startQueueService(context: Context?) {

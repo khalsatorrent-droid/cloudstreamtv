@@ -65,6 +65,7 @@ class PlaybackDiagnostics(private val player: ExoPlayer) : AnalyticsListener {
 
     private val main = Handler(Looper.getMainLooper())
     private val playbackHandler = Handler(player.playbackLooper)
+    @Volatile
     private var running = false
 
     private var lastWallMs = 0L
@@ -151,7 +152,9 @@ class PlaybackDiagnostics(private val player: ExoPlayer) : AnalyticsListener {
         val postedAt = SystemClock.uptimeMillis()
         playbackHandler.postDelayed({
             val late = SystemClock.uptimeMillis() - postedAt - TICK_MS
-            if (late > THREAD_LAG_MS) problem("PLAYBACK_LAG ${late}ms")
+            // This runs on the playback thread, and the player may only be read on the main one:
+            // reading its buffer from here throws and took the whole app down
+            if (late > THREAD_LAG_MS) main.post { if (running) problem("PLAYBACK_LAG ${late}ms") }
             schedulePlaybackProbe()
         }, TICK_MS)
     }

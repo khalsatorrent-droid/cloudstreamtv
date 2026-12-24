@@ -26,6 +26,7 @@ import androidx.fragment.app.activityViewModels
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.lagradost.cloudstream3.plugins.ExtensionPopupGuard
 import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.getActivity
 import com.google.android.material.bottomsheet.BottomSheetBehavior
@@ -52,9 +53,11 @@ import com.lagradost.cloudstream3.mvvm.observeNullable
 import com.lagradost.cloudstream3.plugins.Plugin
 import com.lagradost.cloudstream3.ui.APIRepository.Companion.noneApi
 import com.lagradost.cloudstream3.ui.APIRepository.Companion.randomApi
+import com.lagradost.cloudstream3.ui.BaseAdapter
 import com.lagradost.cloudstream3.ui.BaseFragment
 import com.lagradost.cloudstream3.ui.account.AccountHelper.showAccountSelectLinear
 import com.lagradost.cloudstream3.ui.account.AccountViewModel
+import com.lagradost.cloudstream3.ui.recycleViews
 import com.lagradost.cloudstream3.ui.search.SEARCH_ACTION_LOAD
 import com.lagradost.cloudstream3.ui.search.SEARCH_ACTION_PLAY_FILE
 import com.lagradost.cloudstream3.ui.search.SearchAdapter
@@ -527,7 +530,9 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                             settingsIcon.setOnClickListener {
                                 try {
                                     val activityContext = it.context.getActivity() ?: it.context
-                                    pluginInstance.openSettings?.invoke(activityContext)
+                                    ExtensionPopupGuard.userOpened {
+                                        pluginInstance.openSettings?.invoke(activityContext)
+                                    }
                                 } catch (e: Throwable) {
                                     logError(e)
                                 }
@@ -687,6 +692,13 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
     override fun onDestroyView() {
         (activity as? ComponentActivity)?.detachBackPressedCallback("HomeFragment_BackPress")
         bottomSheetDialog?.ownHide()
+        // Coming back made every row and poster again, which is the longest hang on a TV stick
+        if (isLayout(TV)) binding?.homeMasterRecycler?.apply {
+            recycleViews()
+            // Not the preview on top, it belongs to this fragment
+            recycledViewPool.setMaxRecycledViews(BaseAdapter.HEADER, 0)
+            recycledViewPool.setMaxRecycledViews(BaseAdapter.HEADER, 5)
+        }
         super.onDestroyView()
     }
 
@@ -793,7 +805,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                 if (openSettings != null) {
                     try {
                         val activityContext = view.context.getActivity() ?: view.context
-                        openSettings.invoke(activityContext)
+                        ExtensionPopupGuard.userOpened { openSettings.invoke(activityContext) }
                     } catch (e: Throwable) {
                         logError(e)
                     }
@@ -924,6 +936,9 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                         homeLoadingError.isVisible = false
                         homeMasterRecycler.isVisible = true
                         homeLoadingShimmer.stopShimmer()
+                        (homeMasterRecycler.adapter as? ParentItemAdapter)?.let { rows ->
+                            HomeChildItemAdapter.prepareRows(homeMasterRecycler, rows)
+                        }
 
                         //home_loaded?.isVisible = true
                         if (toggleRandomButton) {

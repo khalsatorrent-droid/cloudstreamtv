@@ -186,17 +186,24 @@ object AndroidRepositoryManager : RepositoryManager {
 
         val tempFile = File.createTempFile(file.name, ".tmp", context.cacheDir)
 
-        tempFile.outputStream().use { writeStream ->
-            app.get(convertRawGitUrl(source.pluginUrl)).body.use { body ->
-                val readStream = body.byteStream()
-                ApkUpdater.transfer(
-                    writeStream = writeStream,
-                    readStream = readStream,
-                    length = source.size,
-                    downloadProgress = downloadProgress,
-                    digest = source.digest
-                )
+        try {
+            val response = app.get(convertRawGitUrl(source.pluginUrl))
+            response.body.use { body ->
+                // An error page is no extension, it replaced the one that worked
+                if (!response.isSuccessful) throw ErrorLoadingException("HTTP ${response.code}")
+                tempFile.outputStream().use { writeStream ->
+                    ApkUpdater.transfer(
+                        writeStream = writeStream,
+                        readStream = body.byteStream(),
+                        length = source.size,
+                        downloadProgress = downloadProgress,
+                        digest = source.digest
+                    )
+                }
             }
+        } catch (t: Throwable) {
+            tempFile.delete()
+            throw t
         }
 
         // Always load the plugin

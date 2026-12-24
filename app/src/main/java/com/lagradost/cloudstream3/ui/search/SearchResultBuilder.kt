@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.view.View
+import android.view.ViewStub
 import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -33,6 +34,14 @@ import com.lagradost.cloudstream3.utils.getImageFromDrawable
 object SearchResultBuilder {
     private val showCache: MutableMap<String, Boolean> = mutableMapOf()
 
+    // [bind] runs for every poster that scrolls in, it should not look up six names each time
+    private var showSub = false
+    private var showDub = false
+    private var showTitle = false
+    private var showEpisodeText = false
+    private var showHd = false
+    private var showRatingView = false
+
     fun updateCache(context: Context?) {
         if (context == null) return
         val settingsManager = PreferenceManager.getDefaultSharedPreferences(context)
@@ -40,6 +49,13 @@ object SearchResultBuilder {
         for (k in context.resources.getStringArray(R.array.poster_ui_options_values)) {
             showCache[k] = settingsManager.getBoolean(k, showCache[k] ?: true)
         }
+
+        showSub = showCache[context.getString(R.string.show_sub_key)] ?: false
+        showDub = showCache[context.getString(R.string.show_dub_key)] ?: false
+        showTitle = showCache[context.getString(R.string.show_title_key)] ?: false
+        showEpisodeText = showCache[context.getString(R.string.show_episode_text_key)] ?: false
+        showHd = showCache[context.getString(R.string.show_hd_key)] ?: false
+        showRatingView = showCache[context.getString(R.string.show_rating_key)] ?: false
     }
 
     @SuppressLint("StringFormatInvalid")
@@ -65,6 +81,10 @@ object SearchResultBuilder {
 
         val bg: CardView = itemView.findViewById(R.id.background_card)
 
+        // Made the first time this view shows something to continue
+        if (card is DataStoreHelper.ResumeWatchingResult) {
+            itemView.findViewById<ViewStub>(R.id.watch_progress_stub)?.inflate()
+        }
         val bar: ProgressBar? = itemView.findViewById(R.id.watchProgress)
         val playImg: ImageView? = itemView.findViewById(R.id.search_item_download_play)
         val episodeText: TextView? = itemView.findViewById(R.id.episode_text)
@@ -79,13 +99,6 @@ object SearchResultBuilder {
         rating?.isVisible = false
         episodeText?.isVisible = false
 
-        val showSub = showCache[textIsDub?.context?.getString(R.string.show_sub_key)] ?: false
-        val showDub = showCache[textIsDub?.context?.getString(R.string.show_dub_key)] ?: false
-        val showTitle = showCache[cardText?.context?.getString(R.string.show_title_key)] ?: false
-        val showEpisodeText = showCache[cardText?.context?.getString(R.string.show_episode_text_key)] ?: false
-        val showHd = showCache[textQuality?.context?.getString(R.string.show_hd_key)] ?: false
-        val showRatingView =
-            showCache[textQuality?.context?.getString(R.string.show_rating_key)] ?: false
         if (card is SyncAPI.LibraryItem) {
             val ratingText = card.personalRating?.toStringNull(0.1, 10, 1)
             val showRating = !ratingText.isNullOrBlank()

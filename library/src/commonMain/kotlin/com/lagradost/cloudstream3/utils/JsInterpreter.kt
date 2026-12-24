@@ -282,24 +282,56 @@ private class Lexer(private val src: String) {
         if (quote == '`') {
             // template literal. We flatten it to a plain string (no interpolation yet)
             while (pos < src.length && src[pos] != '`') {
-                if (src[pos] == '\\' && pos + 1 < src.length) {
-                    sb.append(unescape(src[++pos])); pos++
-                } else sb.append(src[pos++])
+                if (src[pos] == '\\' && pos + 1 < src.length) readEscape(sb)
+                else sb.append(src[pos++])
             }
             if (pos < src.length) pos++ // consume closing `
         } else {
             while (pos < src.length && src[pos] != quote) {
-                if (src[pos] == '\\' && pos + 1 < src.length) {
-                    sb.append(unescape(src[++pos])); pos++
-                } else sb.append(src[pos++])
+                if (src[pos] == '\\' && pos + 1 < src.length) readEscape(sb)
+                else sb.append(src[pos++])
             }
             if (pos < src.length) pos++
         }
         tokens.add(Token(TT.STRING, sb.toString(), start))
     }
 
+    /** Reads one escape, [pos] is at the backslash. Obfuscated scripts are full of \x68\x74\x74\x70 */
+    private fun readEscape(sb: StringBuilder) {
+        pos++
+        val c = src[pos++]
+        fun hex(length: Int): Int? =
+            if (pos + length <= src.length) src.substring(pos, pos + length).toIntOrNull(16) else null
+        when (c) {
+            'x' -> {
+                val code = hex(2) ?: return Unit.also { sb.append(c) }
+                sb.append(code.toChar()); pos += 2
+            }
+
+            'u' -> if (pos < src.length && src[pos] == '{') {
+                val end = src.indexOf('}', pos)
+                val code = if (end < 0) null else src.substring(pos + 1, end).toIntOrNull(16)
+                if (code == null || code > 0x10FFFF) return Unit.also { sb.append(c) }
+                if (code >= 0x10000) {
+                    sb.append((0xD800 + ((code - 0x10000) shr 10)).toChar())
+                    sb.append((0xDC00 + ((code - 0x10000) and 0x3FF)).toChar())
+                } else sb.append(code.toChar())
+                pos = end + 1
+            } else {
+                val code = hex(4) ?: return Unit.also { sb.append(c) }
+                sb.append(code.toChar()); pos += 4
+            }
+
+            // A backslash at the end of a line continues the text on the next one
+            '\n' -> Unit
+            '\r' -> if (pos < src.length && src[pos] == '\n') pos++
+            '0' -> if (pos < src.length && src[pos].isDigit()) sb.append(c) else sb.append('\u0000')
+            else -> sb.append(unescape(c))
+        }
+    }
+
     private fun unescape(c: Char): Char = when (c) {
-        'n' -> '\n'; 'r' -> '\r'; 't' -> '\t'; 'b' -> '\b'
+        'n' -> '\n'; 'r' -> '\r'; 't' -> '\t'; 'b' -> '\b'; 'f' -> '\u000C'; 'v' -> '\u000B'
         '\'' -> '\''; '"' -> '"'; '\\' -> '\\'; '`' -> '`'
         else -> c
     }

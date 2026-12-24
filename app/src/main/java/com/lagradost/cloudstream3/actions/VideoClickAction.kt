@@ -34,6 +34,7 @@ import com.lagradost.cloudstream3.actions.temp.VlcPackage
 import com.lagradost.cloudstream3.actions.temp.WebVideoCastPackage
 import com.lagradost.cloudstream3.actions.temp.fcast.FcastAction
 import com.lagradost.cloudstream3.mvvm.logError
+import com.lagradost.cloudstream3.plugins.ExtensionPopupGuard
 import com.lagradost.cloudstream3.ui.result.LinkLoadingResult
 import com.lagradost.cloudstream3.ui.result.ResultEpisode
 import com.lagradost.cloudstream3.ui.settings.SettingsFragmentScreen.launchSafe
@@ -279,6 +280,8 @@ abstract class VideoClickAction {
     /** Safe version of runAction, as we don't trust extension devs to handle exceptions */
     fun runActionSafe(context: Context?, video: ResultEpisode, result: LinkLoadingResult, index: Int?) = ioSafe {
         try {
+            // The user chose it, and opening another app is what most of these do
+            ExtensionPopupGuard.allowFor(ExtensionPopupGuard.ACTION_ALLOWED_MS)
             runAction(context, video, result, index)
         }  catch (_ : NotImplementedError) {
             CommonActivity.showToast("runAction has not been implemented for ${name.asStringNull(context)}, please contact the extension developer of $sourcePlugin", Toast.LENGTH_LONG)

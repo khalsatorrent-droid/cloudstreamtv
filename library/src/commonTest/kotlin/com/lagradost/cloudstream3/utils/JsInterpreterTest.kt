@@ -2409,4 +2409,14 @@ class JsInterpreterTest {
         assertEquals("hi", ctx.str("'h'+'i'"))
         assertFalse(ctx.bool("1 > 2"))
     }
+
+    @Test
+    fun hexAndUnicodeEscapes() {
+        assertEquals("https://a.b", str("'\\x68\\x74\\x74\\x70\\x73\\x3a\\x2f\\x2f\\u0061.\\u{62}'"))
+        assertEquals("ab", str("'a\\\nb'"))
+        // Not a valid code, kept as text like before
+        assertEquals("xzz", str("'\\xzz'"))
+        assertEquals("http", str("var _0x1 = ['\\x68\\x74', '\\x74\\x70']; _0x1[0] + _0x1[1]"))
+        assertEquals("a\tb'c", str("'a\\tb\\'c'"))
+    }
 }

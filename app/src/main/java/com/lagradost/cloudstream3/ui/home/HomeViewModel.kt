@@ -18,7 +18,6 @@ import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.amap
 import com.lagradost.cloudstream3.mvvm.Resource
-import com.lagradost.cloudstream3.mvvm.debugAssert
 import com.lagradost.cloudstream3.mvvm.debugWarning
 import com.lagradost.cloudstream3.mvvm.launchSafe
 import com.lagradost.cloudstream3.mvvm.logError
@@ -51,6 +50,7 @@ import com.lagradost.cloudstream3.utils.DataStoreHelper.getLastWatched
 import com.lagradost.cloudstream3.utils.DataStoreHelper.getResultWatchState
 import com.lagradost.cloudstream3.utils.DataStoreHelper.getViewPos
 import com.lagradost.cloudstream3.utils.downloader.DownloadObjects
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -222,58 +222,92 @@ class HomeViewModel : ViewModel() {
         var list: HomePageList,
         var currentPage: Int,
         var hasNext: Boolean,
-    )
+    ) {
+        /**
+         * This row with one more page. [pageItems] is all of the page, [shown] what the quality
+         * filter leaves of it. A page that brings nothing new ends the row, some providers send
+         * the last page for every number after it.
+         */
+        internal fun withPage(
+            pageItems: List<SearchResponse>,
+            shown: List<SearchResponse>,
+            page: Int,
+            pageHasNext: Boolean,
+        ): ExpandableHomepageList {
+            val known = list.list.mapTo(HashSet()) { it.url }
+            return copy(
+                list = list.copy(list = (list.list + shown).distinctBy { it.url }),
+                currentPage = page,
+                hasNext = pageHasNext && pageItems.any { it.url !in known },
+            )
+        }
+    }
 
     private val expandable: MutableMap<String, ExpandableHomepageList> = mutableMapOf()
     private val _page =
         MutableLiveData<Resource<Map<String, ExpandableHomepageList>>>(Resource.Loading())
     val page: LiveData<Resource<Map<String, ExpandableHomepageList>>> = _page
 
-    val lock: MutableSet<String> = mutableSetOf()
+    private val lock: MutableSet<String> = mutableSetOf()
+
+    /**
+     * The rows as they are now. [expandable] itself is changed by several threads, and the home
+     * page reading it on the main thread at that moment crashed the app.
+     */
+    private fun postPage() {
+        val rows = synchronized(expandable) { LinkedHashMap(expandable) }
+        _page.postValue(Resource.Success(rows))
+    }
 
     suspend fun expandAndReturn(name: String): ExpandableHomepageList? {
-        if (lock.contains(name)) return null
-        lock += name
+        val currentRepo = repo ?: return null
+        synchronized(lock) {
+            if (!lock.add(name)) return null
+        }
 
-        repo?.apply {
-            waitForHomeDelay()
+        try {
+            currentRepo.waitForHomeDelay()
 
-            expandable[name]?.let { current ->
-                debugAssert({ !current.hasNext }) {
-                    "Expand called when not needed"
-                }
+            val current = synchronized(expandable) { expandable[name] } ?: return null
+            if (!current.hasNext) return current
 
-                val nextPage = current.currentPage + 1
-                val next = getMainPage(nextPage, mainPage.indexOfFirst { it.name == name })
+            val nextPage = current.currentPage + 1
+            val next = currentRepo.getMainPage(
+                nextPage,
+                currentRepo.mainPage.indexOfFirst { it.name == name })
+
+            synchronized(expandable) {
+                // Another provider was chosen meanwhile, this page is not one of its rows
+                if (repo !== currentRepo) return null
+
                 if (next is Resource.Success) {
                     next.value.filterNotNull().forEach { main ->
                         main.items.forEach { newList ->
                             val key = newList.name
-                            expandable[key]?.apply {
-                                hasNext = main.hasNext
-                                currentPage = nextPage
-
-                                debugWarning({ newList.list.any { outer -> this.list.list.any { it.url == outer.url } } }) {
-                                    "Expanded contained an item that was previously already in the list\n${list.name} = ${this.list.list}\n${newList.name} = ${newList.list}"
+                            val row = expandable[key]
+                            if (row == null) {
+                                debugWarning {
+                                    "Expanded an item not in main load named $key, current list is ${expandable.keys}"
                                 }
-
-                                this.list.list += newList.list
-                                this.list.list.distinctBy { it.url } // just to be sure we are not adding the same shit for some reason
-                            } ?: debugWarning {
-                                "Expanded an item not in main load named $key, current list is ${expandable.keys}"
+                                return@forEach
                             }
+                            val filtered =
+                                context?.filterHomePageListByFilmQuality(newList) ?: newList
+                            expandable[key] =
+                                row.withPage(newList.list, filtered.list, nextPage, main.hasNext)
                         }
                     }
                 } else {
-                    current.hasNext = false
+                    expandable[name] = current.copy(hasNext = false)
                 }
             }
-            _page.postValue(Resource.Success(expandable))
+            postPage()
+
+            return synchronized(expandable) { expandable[name] }
+        } finally {
+            // Also when the request is cancelled, else this row can never load more again
+            synchronized(lock) { lock -= name }
         }
-
-        lock -= name
-
-        return expandable[name]
     }
 
     // this is soo over engineered, but idk how I can make it clean without making the main api harder to use :pensive:
@@ -317,16 +351,13 @@ class HomeViewModel : ViewModel() {
     }
 
     private fun load(api: MainAPI): Job = ioSafe {
-        repo = //if (api != null) {
-            APIRepository(api)
-        //} else {
-        //    autoloadRepo()
-        //}
+        val newRepo = APIRepository(api)
+        repo = newRepo
 
-        _apiName.postValue(repo?.name)
+        _apiName.postValue(newRepo.name)
         _randomItems.postValue(listOf())
 
-        if (repo?.hasMainPage != true) {
+        if (!newRepo.hasMainPage) {
             _page.postValue(Resource.Success(emptyMap()))
             _preview.postValue(Resource.Failure(false, "No homepage"))
             return@ioSafe
@@ -338,27 +369,33 @@ class HomeViewModel : ViewModel() {
         // cancel the current preview expand as that is no longer relevant
         addJob?.cancel()
 
-        when (val data = repo?.getMainPage(1, null)) {
+        val data = newRepo.getMainPage(1, null)
+        // Another provider was chosen while this one answered
+        if (repo !== newRepo) return@ioSafe
+        when (data) {
             is Resource.Success -> {
                 try {
-                    expandable.clear()
+                    val rows = LinkedHashMap<String, ExpandableHomepageList>()
                     data.value.forEach { home ->
                         home?.items?.forEach { list ->
                             val filteredList =
                                 context?.filterHomePageListByFilmQuality(list) ?: list
-                            expandable[list.name] =
+                            rows[list.name] =
                                 ExpandableHomepageList(
-                                    filteredList.copy(
-                                        list = CopyOnWriteArrayList(
-                                            filteredList.list
-                                        )
-                                    ), 1, home.hasNext
+                                    // Copied, the extension may still hold and change its list
+                                    filteredList.copy(list = filteredList.list.toList()),
+                                    1,
+                                    home.hasNext
                                 )
                         }
                     }
+                    synchronized(expandable) {
+                        expandable.clear()
+                        expandable.putAll(rows)
+                    }
 
                     // Show the rows now, the preview below has to load 3 more pages first
-                    _page.postValue(Resource.Success(expandable))
+                    postPage()
 
                     val items = data.value.mapNotNull { it?.items }.flatten()
 
@@ -399,6 +436,9 @@ class HomeViewModel : ViewModel() {
                     } else {
                         _preview.postValue(Resource.Success((previewResponsesAdded.size < currentShuffledList.size) to previewResponses))
                     }
+                } catch (e: CancellationException) {
+                    // Another provider was chosen, everything on screen belongs to that one now
+                    throw e
                 } catch (e: Exception) {
                     _randomItems.postValue(emptyList())
                     logError(e)
@@ -406,10 +446,8 @@ class HomeViewModel : ViewModel() {
             }
 
             is Resource.Failure -> {
-                @Suppress("UNNECESSARY_NOT_NULL_ASSERTION")
-                _page.postValue(data!!)
-                @Suppress("UNNECESSARY_NOT_NULL_ASSERTION")
-                _preview.postValue(data!!)
+                _page.postValue(data)
+                _preview.postValue(data)
             }
 
             else -> Unit

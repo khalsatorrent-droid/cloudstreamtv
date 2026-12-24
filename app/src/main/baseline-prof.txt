@@ -73,3 +73,9 @@ HSPLandroidx/media3/ui/**;->**(**)**
 Landroidx/media3/ui/**;
 HSPLio/github/anilbeesetti/nextlib/**;->**(**)**
 Lio/github/anilbeesetti/nextlib/**;
+
+# Loading the extensions, and the view bindings every screen starts with
+HSPLcom/lagradost/cloudstream3/plugins/**;->**(**)**
+Lcom/lagradost/cloudstream3/plugins/**;
+HSPLcom/lagradost/cloudstream3/databinding/**;->**(**)**
+Lcom/lagradost/cloudstream3/databinding/**;

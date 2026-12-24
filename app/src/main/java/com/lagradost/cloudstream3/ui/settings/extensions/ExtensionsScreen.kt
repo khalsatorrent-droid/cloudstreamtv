@@ -96,12 +96,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.findNavController
 import coil3.compose.AsyncImage
 import com.fasterxml.jackson.core.JacksonException
+import com.lagradost.cloudstream3.CloudStreamApp.Companion.getActivity
 import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.openBrowser
 import com.lagradost.cloudstream3.CommonActivity.activity
 import com.lagradost.cloudstream3.PROVIDER_STATUS_DOWN
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.plugins.ExtensionPopupGuard
 import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.ui.settings.SettingsFragmentScreen
 import com.lagradost.cloudstream3.ui.settings.SettingsProvidersScreen.toStringRes
@@ -1233,7 +1235,10 @@ object ExtensionsScreen : Screen {
                         },
                     onClick = {
                         try {
-                            settings.invoke(context)
+                            ExtensionPopupGuard.userOpened {
+                                // Extensions expect the activity, not a themed wrapper around it
+                                settings.invoke(context.getActivity() ?: context)
+                            }
                         } catch (e: Throwable) {
                             Log.e(
                                 "PluginAdapter",

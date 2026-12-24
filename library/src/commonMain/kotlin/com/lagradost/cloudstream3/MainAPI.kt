@@ -132,17 +132,19 @@ object APIHolder {
     var apiMap: Map<String, Int>? = null
 
     fun addPluginMapping(plugin: MainAPI) {
-        apis.withLock {
-            apis = apis + plugin
+        // One lock for every change of the list, see MainActivity where it is replaced. The lock of
+        // [apis] is not enough, each change makes a new list and with it a new lock
+        allProviders.withLock {
+            if (plugin !in apis) apis = apis + plugin
+            initMap(true)
         }
-        initMap(true)
     }
 
     fun removePluginMapping(plugin: MainAPI) {
-        apis.withLock {
+        allProviders.withLock {
             apis = apis.filter { it != plugin }
+            initMap(true)
         }
-        initMap(true)
     }
 
     private fun initMap(forcedUpdate: Boolean = false) {

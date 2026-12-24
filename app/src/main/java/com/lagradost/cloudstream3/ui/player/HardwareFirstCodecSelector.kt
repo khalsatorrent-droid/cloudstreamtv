@@ -1,7 +1,9 @@
 package com.lagradost.cloudstream3.ui.player
 
+import androidx.annotation.OptIn
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import com.lagradost.cloudstream3.CloudStreamApp
@@ -11,6 +13,7 @@ import com.lagradost.cloudstream3.CloudStreamApp
  * them supports the format. Software decoders stay in the list, so a stream the hardware cannot
  * decode still plays in software.
  */
+@OptIn(UnstableApi::class)
 object HardwareFirstCodecSelector : MediaCodecSelector {
     private val HARDWARE_FIRST_VIDEO_TYPES = setOf(
         MimeTypes.VIDEO_H264,

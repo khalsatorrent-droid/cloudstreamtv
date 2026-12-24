@@ -81,7 +81,8 @@ abstract class BaseFetchButton(context: Context, attributeSet: AttributeSet) :
         ioSafe {
             val savedData = VideoDownloadManager.getDownloadFileInfo(appContext, id)
             mainWork {
-                if (savedData != null) {
+                // The button can belong to another episode by now, lists reuse their rows
+                if (savedData != null && persistentId == id) {
                     val downloadedBytes = savedData.fileLength
                     val totalBytes = savedData.totalBytes
 

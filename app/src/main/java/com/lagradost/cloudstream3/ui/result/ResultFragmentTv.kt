@@ -36,6 +36,7 @@ import com.lagradost.cloudstream3.ui.player.ExtractorLinkGenerator
 import com.lagradost.cloudstream3.ui.player.GeneratorPlayer
 import com.lagradost.cloudstream3.ui.player.NEXT_WATCH_EPISODE_PERCENTAGE
 import com.lagradost.cloudstream3.ui.quicksearch.QuickSearchFragment
+import com.lagradost.cloudstream3.ui.recycleViews
 import com.lagradost.cloudstream3.ui.result.ResultFragment.bindLogo
 import com.lagradost.cloudstream3.ui.result.ResultFragment.getStoredData
 import com.lagradost.cloudstream3.ui.result.ResultFragment.updateUIEvent
@@ -76,6 +77,12 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
     override fun onDestroyView() {
         updateUIEvent -= ::updateUI
         activity?.detachBackPressedCallback(this@ResultFragmentTv.toString())
+        // For the next page
+        binding?.apply {
+            resultRecommendationsList.recycleViews()
+            resultEpisodes.recycleViews()
+            resultCastItems.recycleViews()
+        }
         super.onDestroyView()
     }
 
@@ -479,6 +486,18 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
         observeNullable(viewModel.resumeWatching) { resume ->
             binding.apply {
                 if (resume == null) {
+                    // Nothing left to resume, for example after marking it as watched. The old
+                    // button stayed and started an episode that is done
+                    if (resultResumeSeries.isVisible) {
+                        val hadFocus = resultResumeSeriesButton.isFocused
+                        resultResumeSeries.isVisible = false
+                        val hasMovie = viewModel.movie.value is Resource.Success
+                        val hasEpisodes =
+                            (viewModel.episodes.value as? Resource.Success)?.value?.isNotEmpty() == true
+                        resultPlayMovie.isVisible = hasMovie && !comingSoon
+                        resultPlaySeries.isVisible = !hasMovie && hasEpisodes && !comingSoon
+                        if (hadFocus) focusPlayButton()
+                    }
                     return@observeNullable
                 }
 
@@ -727,6 +746,9 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
 
         observeNullable(viewModel.loadedLinks) { load ->
             if (load == null) {
+                // Only the user closing it cancels the loading. Closed from here the links are
+                // ready, and cancelling then could stop the player from opening
+                loadingDialog?.setOnDismissListener(null)
                 loadingDialog?.dismissSafe(activity)
                 loadingDialog = null
                 return@observeNullable

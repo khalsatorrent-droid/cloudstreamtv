@@ -32,7 +32,16 @@ jobs:
       run: ./gradlew library:checkKotlinAbi
 
     - name: Run Gradle
-      run: ./gradlew assemblePrereleaseDebug lint check
+      # --continue: also runs the tests when lint finds something
+      run: ./gradlew assemblePrereleaseDebug lint check --continue
+
+    - name: Show what lint and the tests found
+      if: failure()
+      run: |
+        grep -h -A1 'Error:' app/build/reports/lint-results-*.txt | cut -c1-400 | sort -u || true
+        find . -path '*/test-results/*' -name '*.xml' -exec grep -l '<failure' {} + | while read -r f; do
+          echo "== $f"; grep -A6 '<failure' "$f" | cut -c1-300
+        done
 
     - name: Upload Artifact
       uses: actions/upload-artifact@v7

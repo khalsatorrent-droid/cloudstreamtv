@@ -86,6 +86,7 @@ import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.mvvm.observe
 import com.lagradost.cloudstream3.mvvm.observeNullable
 import com.lagradost.cloudstream3.network.initClient
+import com.lagradost.cloudstream3.plugins.ExtensionPopupGuard
 import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.plugins.PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins
 import com.lagradost.cloudstream3.plugins.PluginManager.loadSinglePlugin
@@ -110,12 +111,14 @@ import com.lagradost.cloudstream3.ui.library.LibraryViewModel
 import com.lagradost.cloudstream3.ui.player.BasicLink
 import com.lagradost.cloudstream3.ui.player.GeneratorPlayer
 import com.lagradost.cloudstream3.ui.player.LinkGenerator
+import com.lagradost.cloudstream3.ui.releaseSharedPools
 import com.lagradost.cloudstream3.ui.result.LinearListLayout
 import com.lagradost.cloudstream3.ui.result.ResultViewModel2
 import com.lagradost.cloudstream3.ui.result.START_ACTION_RESUME_LATEST
 import com.lagradost.cloudstream3.ui.result.SyncViewModel
 import com.lagradost.cloudstream3.ui.search.SearchFragment
 import com.lagradost.cloudstream3.ui.search.SearchResultBuilder
+import com.lagradost.cloudstream3.ui.settings.ApkUpdater
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.PHONE
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
@@ -197,6 +200,19 @@ import kotlin.reflect.full.createInstance
 import kotlin.system.exitProcess
 
 class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCallback {
+    override fun startActivity(intent: Intent) {
+        if (!ExtensionPopupGuard.blocksLaunch(this, intent)) super.startActivity(intent)
+    }
+
+    override fun startActivity(intent: Intent, options: Bundle?) {
+        if (!ExtensionPopupGuard.blocksLaunch(this, intent)) super.startActivity(intent, options)
+    }
+
+    override fun getSystemService(name: String): Any? {
+        if (name == WINDOW_SERVICE) ExtensionPopupGuard.onWindowManagerRequested(this)
+        return super.getSystemService(name)
+    }
+
     companion object {
         var activityResultLauncher: ActivityResultLauncher<Intent>? = null
 
@@ -237,6 +253,8 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         fun deleteFileOnExit(file: File) {
             filesToDelete = filesToDelete + file.path
         }
+
+        private var hasDeletedLeftovers = false
 
         /**
          * Setting this will automatically enter the query in the search
@@ -432,7 +450,6 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         fun centerView(view: View?) {
             if (view == null) return
             try {
-                Log.v(TAG, "centerView: $view")
                 val r = Rect(0, 0, 0, 0)
                 view.getDrawingRect(r)
                 val x = r.centerX()
@@ -717,6 +734,25 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         builder.show().setDefaultFocus()
     }
 
+    /**
+     * What [deleteFileOnExit] should have deleted. The app on a TV exits with exitProcess, and
+     * Android can end it at any time, so [onDestroy] often never runs and the files stay.
+     */
+    private fun deleteLeftoverFiles() {
+        // Once per process, before the first video: after that the cache is in use
+        if (hasDeletedLeftovers) return
+        hasDeletedLeftovers = true
+        // Renaming is instant, so a video that starts right away already gets a new folder
+        val old = File(cacheDir, "exoplayer_old")
+        File(cacheDir, "exoplayer").renameTo(old)
+        val context = applicationContext
+        ioSafe {
+            old.deleteRecursively()
+            // The installer may still need one that was downloaded just now
+            ApkUpdater.deleteOldUpdates(context, olderThanMs = 60 * 60 * 1000L)
+        }
+    }
+
     override fun onDestroy() {
         filesToDelete.forEach { path ->
             val result = File(path).deleteRecursively()
@@ -733,6 +769,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         this.sendBroadcast(broadcastIntent)
         afterPluginsLoadedEvent -= ::onAllPluginsLoaded
         detachBackPressedCallback("MainActivityDefault")
+        releaseSharedPools(this)
         super.onDestroy()
     }
 
@@ -858,8 +895,11 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     var isLocalList: Boolean = false
     override fun onCreateView(name: String, context: Context, attrs: AttributeSet): View? {
 
-        viewModel = ViewModelProvider(this)[ResultViewModel2::class.java]
-        syncViewModel = ViewModelProvider(this)[SyncViewModel::class.java]
+        // This is called for every single view of every layout
+        if (!::viewModel.isInitialized || !::syncViewModel.isInitialized) {
+            viewModel = ViewModelProvider(this)[ResultViewModel2::class.java]
+            syncViewModel = ViewModelProvider(this)[SyncViewModel::class.java]
+        }
 
         return super.onCreateView(name, context, attrs)
     }
@@ -1671,8 +1711,13 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
 
         ioSafe {
             initAll()
-            // No duplicates (which can happen by registerMainAPI)
-            apis = allProviders.distinctBy { it }
+            // Extensions register themselves at the same time. Without the lock one that did so in
+            // between was missing until the next start, and names could lead to another provider
+            allProviders.withLock {
+                // No duplicates (which can happen by registerMainAPI)
+                apis = allProviders.distinctBy { it }
+                APIHolder.apiMap = null
+            }
         }
 
         //  val navView: BottomNavigationView = findViewById(R.id.nav_view)
@@ -1686,6 +1731,8 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         navController.addOnDestinationChangedListener { _: NavController, navDestination: NavDestination, bundle: Bundle? ->
             // Intercept search and add a query
             updateNavBar(navDestination)
+            // What posters show can be changed in the settings, which only counted after a restart
+            SearchResultBuilder.updateCache(this)
             if (navDestination.matchDestination(R.id.navigation_search) && !nextSearchQuery.isNullOrBlank()) {
                 bundle?.apply {
                     this.putString(SearchFragment.SEARCH_QUERY, nextSearchQuery)
@@ -2007,6 +2054,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             loadCache()
             File(filesDir, "exoplayer").deleteRecursively() // old cache
             deleteFileOnExit(File(cacheDir, "exoplayer"))   // current cache
+            deleteLeftoverFiles()
         } catch (e: Exception) {
             logError(e)
         }

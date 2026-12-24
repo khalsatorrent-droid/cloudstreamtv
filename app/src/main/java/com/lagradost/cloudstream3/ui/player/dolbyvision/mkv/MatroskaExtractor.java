@@ -62,6 +62,8 @@ import androidx.media3.extractor.text.SubtitleTranscodingExtractorOutput;
 import com.google.common.collect.ImmutableList;
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
+import androidx.media3.extractor.mkv.UpdatedMatroskaExtractor;
+import com.lagradost.cloudstream3.ui.player.VideoFrameRateProbe;
 import java.io.IOException;
 import java.lang.annotation.Documented;
 import java.lang.annotation.Retention;
@@ -2034,6 +2036,17 @@ public class MatroskaExtractor implements Extractor {
   @RequiresNonNull("#1.output")
   private void commitSampleToOutput(
       Track track, long timeUs, @C.BufferFlags int flags, int size, int offset) {
+    if (track.type == C.TRACK_TYPE_VIDEO) {
+      // CloudStream TV: measures the real frame rate, see VideoFrameRateProbe
+      if (track.frameRateSampler == null) {
+        track.frameRateSampler =
+            new VideoFrameRateProbe.Sampler(
+                track.defaultSampleDurationNs > 0
+                    ? 1_000_000_000f / track.defaultSampleDurationNs
+                    : 0f);
+      }
+      track.frameRateSampler.add(timeUs);
+    }
     if (track.trueHdSampleRechunker != null) {
       track.trueHdSampleRechunker.sampleMetadata(
           track.output, timeUs, flags, size, offset, track.cryptoData);
@@ -3173,6 +3186,7 @@ public class MatroskaExtractor implements Extractor {
     public int number;
     public @C.TrackType int type;
     public int defaultSampleDurationNs;
+    @Nullable public VideoFrameRateProbe.Sampler frameRateSampler;
     public int maxBlockAdditionId;
     private int blockAddIdType;
     public boolean hasContentEncryption;
@@ -3471,6 +3485,10 @@ public class MatroskaExtractor implements Extractor {
                             codecs, this.dolbyVisionConfigBytes);
             if (transformedCodecs != null && !transformedCodecs.isEmpty()) {
               codecs = transformedCodecs;
+            } else if (hevcCodecsString != null
+                && UpdatedMatroskaExtractor.playsAsHdr10(dolbyVisionConfig.profile)) {
+              // CloudStream TV: not converted, so handled like in CloudStream's own extractor
+              codecs = hevcCodecsString;
             }
             if (codecs != null) {
               String lower = codecs.toLowerCase(Locale.ROOT);
@@ -3587,6 +3605,10 @@ public class MatroskaExtractor implements Extractor {
             .setProjectionData(projectionData)
             .setStereoMode(stereoMode)
             .setColorInfo(colorInfo);
+        // CloudStream TV: needed to switch the TV to the frame rate of the film
+        if (defaultSampleDurationNs > 0) {
+          formatBuilder.setFrameRate(1_000_000_000f / defaultSampleDurationNs);
+        }
       } else if (MimeTypes.APPLICATION_SUBRIP.equals(mimeType)
           || MimeTypes.TEXT_SSA.equals(mimeType)
           || MimeTypes.TEXT_VTT.equals(mimeType)

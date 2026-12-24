@@ -175,7 +175,7 @@ class SettingsGeneral : BasePreferenceFragmentCompat() {
             val context = context ?: CloudStreamApp.context ?: return
             val visual = path ?: uri.toString()
             PreferenceManager.getDefaultSharedPreferences(context).edit {
-                putString(getString(R.string.download_path_key), uri.toString())
+                putString(context.getString(R.string.download_path_key), uri.toString())
                 putString(context.getString(R.string.download_path_key_visual), visual)
             }
         }

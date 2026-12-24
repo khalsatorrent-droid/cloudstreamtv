@@ -163,6 +163,7 @@ class ChromecastSubtitlesFragment : BaseFragment<ChromecastSubtitleSettingsBindi
     override fun onDestroy() {
         super.onDestroy()
         onColorSelectedEvent -= ::onColorSelected
+        onDialogDismissedEvent -= ::onDialogDismissed
     }
 
     override fun fixLayout(view: View) {

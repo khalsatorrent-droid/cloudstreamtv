@@ -2,12 +2,15 @@ package com.lagradost.cloudstream3.utils.downloader
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.util.LruCache
 import androidx.core.graphics.drawable.toBitmap
-import coil3.Extras
 import coil3.SingletonImageLoader
 import coil3.asDrawable
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
+import coil3.request.allowHardware
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.safe
@@ -20,11 +23,11 @@ import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.getFol
 import com.lagradost.cloudstream3.utils.txt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
-import java.util.concurrent.ConcurrentHashMap
 
 /** Separate object with helper functions for the downloader */
 object DownloadUtils {
-    private val cachedBitmaps = ConcurrentHashMap<String, Bitmap>()
+    /** Pictures of the download notifications, only the last few */
+    private val cachedBitmaps = LruCache<String, Bitmap>(8)
     internal fun Context.getImageBitmapFromUrl(
         url: String,
         headers: Map<String, String>? = null
@@ -37,11 +40,13 @@ object DownloadUtils {
 
         val request = ImageRequest.Builder(this)
             .data(url)
-            .apply {
-                headers?.forEach { (key, value) ->
-                    extras[Extras.Key<String>(key)] = value
-                }
-            }
+            // A poster in full size takes up to 24 MB, and a notification shows it tiny
+            .size(400)
+            // One in graphics memory has to be read back each time it is sent to the system
+            .allowHardware(false)
+            .httpHeaders(NetworkHeaders.Builder().apply {
+                headers?.forEach { (key, value) -> set(key, value) }
+            }.build())
             .build()
 
         val bitmap = runBlocking {
@@ -51,7 +56,7 @@ object DownloadUtils {
         }
 
         bitmap?.let {
-            cachedBitmaps.putIfAbsent(url, it)
+            cachedBitmaps.put(url, it)
         }
 
         return@safe bitmap

@@ -205,12 +205,14 @@ private class DolbyVisionExtractor(
     private val zeroDoviLevel5: Boolean = false
 ) : Extractor {
 
+    private var output: DolbyVisionExtractorOutput? = null
+
     override fun init(output: ExtractorOutput) {
-        delegate.init(
-            DolbyVisionExtractorOutput(
-                output, config, nalFormat, stripDvRpu, stripHdr10PlusSei, zeroDoviLevel5
-            )
+        val wrapped = DolbyVisionExtractorOutput(
+            output, config, nalFormat, stripDvRpu, stripHdr10PlusSei, zeroDoviLevel5
         )
+        this.output = wrapped
+        delegate.init(wrapped)
     }
 
     @Throws(IOException::class)
@@ -220,7 +222,10 @@ private class DolbyVisionExtractor(
     override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int =
         delegate.read(input, seekPosition)
 
-    override fun seek(position: Long, timeUs: Long) = delegate.seek(position, timeUs)
+    override fun seek(position: Long, timeUs: Long) {
+        output?.onSeek()
+        delegate.seek(position, timeUs)
+    }
 
     override fun release() = delegate.release()
 
@@ -238,17 +243,22 @@ private class DolbyVisionExtractorOutput(
     private val zeroDoviLevel5: Boolean = false
 ) : ExtractorOutput {
 
+    private val videoTracks = HashMap<Int, NativeOptimizedVideoTrackOutput>()
+
+    fun onSeek() = videoTracks.values.forEach { it.onSeek() }
+
     override fun track(id: Int, type: Int): TrackOutput {
         val track = delegate.track(id, type)
         return if (type == C.TRACK_TYPE_VIDEO) {
-            NativeOptimizedVideoTrackOutput(
+            // Extractors may ask for the same track again and expect the same output
+            videoTracks[id] ?: NativeOptimizedVideoTrackOutput(
                 delegate = track,
                 config = config,
                 nalFormat = nalFormat,
                 stripDvRpu = stripDvRpu,
                 stripHdr10PlusSei = stripHdr10PlusSei,
                 zeroDoviLevel5 = zeroDoviLevel5
-            )
+            ).also { videoTracks[id] = it }
         } else {
             track
         }
@@ -281,6 +291,11 @@ private class NativeOptimizedVideoTrackOutput(
     private var profile: Int? = null
     private var codecs: String? = null
     private var nalLengthFieldLength = 4
+
+    /** Drops the frame that was half read. It ended up in front of the first frame after a seek */
+    fun onSeek() {
+        pendingLen = 0
+    }
 
     private fun ensurePendingCapacity(extra: Int) {
         val need = pendingLen + extra
@@ -340,7 +355,9 @@ private class NativeOptimizedVideoTrackOutput(
         val shouldStripDovi = stripDvRpu && strippedCodecs != null && strippedCodecs != format.codecs
         shouldZeroL5 = zeroDoviLevel5 && isHevcDv && !shouldStripDovi
 
-        shouldProcess = rewriteSamples || shouldStripDovi || stripHdr10PlusSei || shouldZeroL5
+        // HDR10+ sits in HEVC units, h264 and AV1 frames were copied and searched for nothing
+        val isHevc = isHevcDv || format.sampleMimeType == MimeTypes.VIDEO_H265
+        shouldProcess = rewriteSamples || shouldStripDovi || (stripHdr10PlusSei && isHevc) || shouldZeroL5
         codecs = outFormat.codecs
         delegate.format(outFormat)
     }

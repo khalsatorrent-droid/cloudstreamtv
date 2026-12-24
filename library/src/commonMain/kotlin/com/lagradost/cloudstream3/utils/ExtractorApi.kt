@@ -940,9 +940,12 @@ suspend fun loadExtractor(
     val currentUrl = unshortenLinkSafe(url)
     val compareUrl = currentUrl.lowercase().replace(schemaStripRegex, "")
 
+    // A copy, extensions can add and remove theirs while this waits for a website
+    val extractors = extractorApis.withLock { extractorApis.toList() }
+
     // Iterate in reverse order so the new registered ExtractorApi takes priority
-    for (index in extractorApis.lastIndex downTo 0) {
-        val extractor = extractorApis[index]
+    for (index in extractors.lastIndex downTo 0) {
+        val extractor = extractors[index]
         if (compareUrl.startsWith(extractor.mainUrl.replace(schemaStripRegex, ""))) {
             try {
                 extractor.getUrl(currentUrl, referer, subtitleCallback, callback)
@@ -958,8 +961,8 @@ suspend fun loadExtractor(
     }
 
     // this is to match mirror domains - like example.com, example.net
-    for (index in extractorApis.lastIndex downTo 0) {
-        val extractor = extractorApis[index]
+    for (index in extractors.lastIndex downTo 0) {
+        val extractor = extractors[index]
         if (Levenshtein.partialRatio(
                 extractor.mainUrl,
                 currentUrl

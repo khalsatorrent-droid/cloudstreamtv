@@ -220,6 +220,9 @@ interface IPlayer {
     fun setPlaybackSpeed(speed: Float)
 
     fun getIsPlaying(): Boolean
+
+    /** If the video plays, or will play as soon as it has loaded. [getIsPlaying] is false while loading */
+    fun isMeantToPlay(): Boolean = getIsPlaying()
     /** Current player duration in milliseconds */
     fun getDuration(): Long?
     /** Current player position in milliseconds */

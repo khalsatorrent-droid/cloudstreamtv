@@ -177,6 +177,13 @@ android {
         }
     }
 
+    // -PsimulateRelease: the TV simulation (.github/workflows/tv-simulation.yml) measures the
+    // release build, debug builds run a lot slower. Signed with the debug key, never published
+    if (project.hasProperty("simulateRelease")) {
+        testBuildType = "release"
+        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("debug")
+    }
+
     flavorDimensions.add("state")
     productFlavors {
         create("stable") {
@@ -217,6 +224,7 @@ android {
     }
 
     lint {
+        textReport = true
         checkReleaseBuilds = false
     }
 

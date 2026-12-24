@@ -166,6 +166,9 @@ object AccountHelper {
                         if (pin == null || pin != currentEditAccount.lockPin) {
                             canSetPin = false
                             binding.lockProfileCheckbox.isChecked = true
+                            // Only for this one tick. The lock could be removed and set again
+                            // after it, and then no PIN was asked while the box said "locked"
+                            canSetPin = true
                         } else {
                             currentEditAccount = currentEditAccount.copy(lockPin = null)
                         }
@@ -235,8 +238,18 @@ object AccountHelper {
         editAccount: Boolean,
         forStartup: Boolean = false,
         errorText: String? = null,
-        callback: (String?) -> Unit
+        onAnswer: (String?) -> Unit
     ) {
+        // Closing the dialog also counts as "cancel", so the answer came twice: first the PIN or
+        // the next dialog after a mistake, then null
+        var isAnswered = false
+        val callback: (String?) -> Unit = { pin ->
+            if (!isAnswered) {
+                isAnswered = true
+                onAnswer(pin)
+            }
+        }
+
         fun TextView.visibleWithText(@StringRes textRes: Int) {
             isVisible = true
             setText(textRes)
@@ -300,12 +313,13 @@ object AccountHelper {
                 if (!isPinValid) {
                     // If the done button is pressed and there is an error,
                     // ask again, and mention the error that caused this.
+                    isAnswered = true
                     showPinInputDialog(
                         context = binding.root.context,
                         currentPin = null,
                         editAccount = true,
                         errorText = binding.pinEditTextError.text.toString(),
-                        callback = callback
+                        onAnswer = onAnswer
                     )
                 } else {
                     val enteredPin = binding.pinEditText.text.toString()

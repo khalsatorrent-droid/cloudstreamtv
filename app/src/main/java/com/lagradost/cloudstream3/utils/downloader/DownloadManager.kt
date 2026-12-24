@@ -66,6 +66,7 @@ import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.getDef
 import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.getFileName
 import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.getFolder
 import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.sanitizeFilename
+import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.basePathToFile
 import com.lagradost.cloudstream3.utils.downloader.DownloadFileManagement.toFile
 import com.lagradost.cloudstream3.utils.downloader.DownloadObjects.CreateNotificationMetadata
 import com.lagradost.cloudstream3.utils.downloader.DownloadObjects.DownloadEpisodeMetadata
@@ -1616,6 +1617,21 @@ object VideoDownloadManager {
         }
     }
 
+    /**
+     * false when the folder a download was saved to can not be reached right now, for example
+     * because the USB drive is not plugged in. The file is not deleted then.
+     */
+    fun isDownloadStorageAvailable(context: Context, id: Int): Boolean {
+        val info =
+            context.getKey<DownloadedFileInfo>(KEY_DOWNLOAD_INFO, id.toString()) ?: return true
+        return try {
+            basePathToFile(context, info.basePath)?.exists() == true
+        } catch (t: Throwable) {
+            logError(t)
+            false
+        }
+    }
+
     fun deleteFilesAndUpdateSettings(
         context: Context,
         ids: Set<Int>,
@@ -1786,7 +1802,8 @@ object VideoDownloadManager {
         companion object {
             private fun displayNotification(context: Context, id: Int, notification: Notification) {
                 safe {
-                    if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    // The plain checkSelfPermission always denies this before Android 13
+                    if (ActivityCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
                         != PackageManager.PERMISSION_GRANTED
                     ) return@safe
 

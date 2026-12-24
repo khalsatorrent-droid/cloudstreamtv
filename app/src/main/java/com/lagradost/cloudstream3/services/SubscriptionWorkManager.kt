@@ -14,6 +14,7 @@ import com.lagradost.cloudstream3.APIHolder.getApiFromNameNull
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.plugins.PluginManager
+import com.lagradost.cloudstream3.utils.amapLimited
 import com.lagradost.cloudstream3.utils.txt
 import com.lagradost.cloudstream3.utils.AppContextUtils.createNotificationChannel
 import com.lagradost.cloudstream3.utils.AppContextUtils.getApiDubstatusSettings
@@ -78,7 +79,8 @@ class SubscriptionWorkManager(val context: Context, workerParams: WorkerParamete
             .setSmallIcon(com.google.android.gms.cast.framework.R.drawable.quantum_ic_refresh_white_24)
             .setProgress(0, 0, true)
 
-    private val updateNotificationBuilder =
+    /** A new one for each show: they are made in parallel, and a shared one mixed up the names and pictures */
+    private fun updateNotificationBuilder() =
         NotificationCompat.Builder(context, SUBSCRIPTION_CHANNEL_ID)
             .setColorized(true)
             .setOnlyAlertOnce(true)
@@ -131,15 +133,17 @@ class SubscriptionWorkManager(val context: Context, workerParams: WorkerParamete
             PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins(context)
             PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllLocalPlugins(context, false)
 
-            subscriptions.amap { savedData ->
+            // Not all at once: this can run while a video plays, and dozens of websites being read
+            // at the same time take the processor of a TV stick away from it
+            subscriptions.amapLimited(3) { savedData ->
                 try {
-                    val id = savedData.id ?: return@amap null
-                    val api = getApiFromNameNull(savedData.apiName) ?: return@amap null
+                    val id = savedData.id ?: return@amapLimited null
+                    val api = getApiFromNameNull(savedData.apiName) ?: return@amapLimited null
 
                     // Reasonable timeout to prevent having this worker run forever.
                     val response = withTimeoutOrNull(60_000) {
                         api.load(savedData.url) as? EpisodeResponse
-                    } ?: return@amap null
+                    } ?: return@amapLimited null
 
                     val dubPreference =
                         getDub(id) ?: if (
@@ -198,7 +202,7 @@ class SubscriptionWorkManager(val context: Context, workerParams: WorkerParamete
                         }
 
                         val updateNotification =
-                            updateNotificationBuilder.setContentTitle(updateHeader)
+                            updateNotificationBuilder().setContentTitle(updateHeader)
                                 .setContentText(updateDescription)
                                 .setContentIntent(pendingIntent)
                                 .setLargeIcon(poster)

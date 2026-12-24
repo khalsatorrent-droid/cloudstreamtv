@@ -4,6 +4,7 @@ import android.content.Context
 import android.text.Layout
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.text.Cue
@@ -68,6 +69,31 @@ class CustomDecoder(
 
         /** Subtitle offset in milliseconds */
         var subtitleOffset: Long = 0
+
+        private val BINARY_MIME_TYPES = setOf(
+            MimeTypes.APPLICATION_PGS,
+            MimeTypes.APPLICATION_DVBSUBS,
+            MimeTypes.APPLICATION_TX3G,
+            MimeTypes.APPLICATION_MP4VTT,
+        )
+
+        /** Exactly the subtitle that is in [data], without what follows it in a reused buffer */
+        internal fun subtitleBytes(data: ByteArray, offset: Int, length: Int): ByteArray {
+            val from = offset.coerceIn(0, data.size)
+            val to = (from + length).coerceIn(from, data.size)
+            return if (from == 0 && to == data.size) data else data.copyOfRange(from, to)
+        }
+
+        /**
+         * Without a start time ([C.TIME_UNSET]) a cue starts with its sample, which is 0 here.
+         * Moving that huge negative constant itself hid these subtitles as soon as an offset was set.
+         */
+        internal fun offsetStartTime(startTimeUs: Long, offsetMs: Long): Long = when {
+            offsetMs == 0L -> startTimeUs
+            startTimeUs == C.TIME_UNSET -> -offsetMs * 1000
+            else -> startTimeUs - offsetMs * 1000
+        }
+
         private const val UTF_8 = "UTF-8"
         private const val TAG = "CustomDecoder"
         private var overrideEncoding: String? = null
@@ -199,6 +225,18 @@ class CustomDecoder(
 
     private var realDecoder: SubtitleParser? = null
 
+    /** The parser of picture and other binary subtitles, null for text */
+    private fun binaryParser(): SubtitleParser? {
+        val format = fallbackFormat ?: return null
+        if (format.sampleMimeType !in BINARY_MIME_TYPES) return null
+        return realDecoder ?: when (format.sampleMimeType) {
+            MimeTypes.APPLICATION_PGS -> PgsParser()
+            MimeTypes.APPLICATION_DVBSUBS -> DvbParser(format.initializationData)
+            MimeTypes.APPLICATION_TX3G -> Tx3gParser(format.initializationData)
+            else -> Mp4WebvttParser()
+        }.also { realDecoder = it }
+    }
+
     private fun getStr(byteArray: ByteArray): Pair<String, Charset> {
         val encoding = try {
             val encoding = overrideEncoding ?: run {
@@ -244,7 +282,7 @@ class CustomDecoder(
         //https://github.com/LagradOst/CloudStream-2/blob/ddd774ee66810137ff7bd65dae70bcf3ba2d2489/CloudStreamForms/CloudStreamForms/Script/MainChrome.cs#L388
         val subtitleParser = when {
             // "WEBVTT" can be hidden behind invisible characters not filtered by trim
-            trimmedText.substring(0, 10).contains("WEBVTT", ignoreCase = true) -> WebvttParser()
+            trimmedText.take(10).contains("WEBVTT", ignoreCase = true) -> WebvttParser()
             trimmedText.startsWith("<?xml version=\"", ignoreCase = true) -> TtmlParser()
             (trimmedText.startsWith(
                 "[Script Info]",
@@ -303,18 +341,23 @@ class CustomDecoder(
                 CuesWithTiming(cue.cues, cue.startTimeUs, cue.durationUs)
 
             // Do not apply the offset to the currentSubtitleCues as those are then used for sync subs
-            currentSubtitleCues.add(
-                SubtitleCue(
-                    newCue.startTimeUs / 1000,
-                    newCue.durationUs / 1000,
-                    newCue.cues.map { it.text.toString() })
-            )
+            // Subtitles inside a video can have no time of their own, or be pictures without text
+            val lines = newCue.cues.mapNotNull { it.text?.toString() }
+            if (newCue.startTimeUs != C.TIME_UNSET && lines.isNotEmpty()) {
+                currentSubtitleCues.add(
+                    SubtitleCue(
+                        newCue.startTimeUs / 1000,
+                        newCue.durationUs / 1000,
+                        lines
+                    )
+                )
+            }
 
             // offset timing for the final
             val updatedCues =
                 CuesWithTiming(
                     newCue.cues,
-                    newCue.startTimeUs - subtitleOffset.times(1000),
+                    offsetStartTime(newCue.startTimeUs, subtitleOffset),
                     newCue.durationUs
                 )
 
@@ -324,8 +367,18 @@ class CustomDecoder(
         }
         Log.i(TAG, "Parse subtitle, current parser: $realDecoder")
         try {
-            val inputString = getStr(data).first
-            Log.i(TAG, "Subtitle preview: ${inputString.substring(0, 30)}")
+            // The array belongs to a reused buffer: past [length] it still holds the end of a
+            // longer, older subtitle, which must be neither shown nor used to find the encoding
+            val input = subtitleBytes(data, offset, length)
+
+            // These are not text, decoding them to a string and back destroys them
+            binaryParser()?.let { parser ->
+                parser.parse(input, 0, input.size, outputOptions, customOutput)
+                return
+            }
+
+            val inputString = getStr(input).first
+            Log.i(TAG, "Subtitle preview: ${inputString.take(30)}")
             if (inputString.isNotBlank()) {
                 var str: String = trimStr(inputString)
                 realDecoder = realDecoder ?: getSubtitleParser(inputString)
@@ -366,13 +419,9 @@ class CustomDecoder(
                     }
                 }
 
-                realDecoder?.parse(
-                    array,
-                    minOf(array.size, offset),
-                    minOf(array.size, length),
-                    outputOptions,
-                    customOutput
-                )
+                // All of the converted text: it is UTF-8 now, which takes more bytes than the
+                // original encoding, so the original length cut off the end of the file
+                realDecoder?.parse(array, 0, array.size, outputOptions, customOutput)
             }
         } catch (e: Exception) {
             logError(e)

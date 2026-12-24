@@ -7,6 +7,7 @@ import android.view.View
 import androidx.core.view.isVisible
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.openBrowser
 import com.lagradost.cloudstream3.databinding.FragmentPluginDetailsBinding
+import com.lagradost.cloudstream3.plugins.ExtensionPopupGuard
 import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.plugins.VotingApi.canVote
 import com.lagradost.cloudstream3.plugins.VotingApi.getVotes
@@ -101,7 +102,9 @@ class PluginDetailsFragment(val data: PluginViewData) : BaseBottomSheetDialogFra
                     actionSettings.isVisible = true
                     actionSettings.setOnClickListener {
                         try {
-                            plugin.openSettings!!.invoke(requireContext())
+                            ExtensionPopupGuard.userOpened {
+                                plugin.openSettings!!.invoke(activity ?: requireContext())
+                            }
                         } catch (e: Throwable) {
                             Log.e(
                                 "PluginAdapter",

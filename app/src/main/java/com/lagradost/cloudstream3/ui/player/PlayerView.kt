@@ -348,7 +348,7 @@ class PlayerView @JvmOverloads constructor(
                         val cs3 = player as? CS3IPlayer ?: return
                         val hasPreview = cs3.hasPreview()
                         progressBar.isPreviewEnabled = hasPreview
-                        resume = cs3.getIsPlaying()
+                        resume = cs3.isMeantToPlay()
                         if (resume) cs3.handleEvent(CSPlayerEvent.Pause, PlayerEventSource.Player)
                         // No clashing UI
                         if (hasPreview) subView?.isVisible = false
@@ -457,6 +457,7 @@ class PlayerView @JvmOverloads constructor(
                     settingsManager.getInt(context.getString(R.string.video_buffer_size_key), 0) * 1024L * 1024L
                 cs3.simpleCacheSize =
                     settingsManager.getInt(context.getString(R.string.video_buffer_disk_key), 0) * 1024L * 1024L
+                CS3IPlayer.prepareEngine(context.applicationContext, cs3.simpleCacheSize)
                 cs3.videoBufferMs =
                     settingsManager.getInt(context.getString(R.string.video_buffer_length_key), 0) * 1000L
             } catch (e: Exception) {

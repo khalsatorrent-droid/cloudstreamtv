@@ -423,6 +423,7 @@ class SubtitlesFragment : BaseDialogFragment<SubtitleSettingsBinding>(
     override fun onDestroy() {
         super.onDestroy()
         onColorSelectedEvent -= ::onColorSelected
+        onDialogDismissedEvent -= ::onDialogDismissed
     }
 
     override fun onStart() {

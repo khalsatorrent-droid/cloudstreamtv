@@ -1,6 +1,9 @@
 package com.lagradost.cloudstream3.ui
 
+import android.app.Activity
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -12,6 +15,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.RecyclerView.ViewHolder
 import androidx.viewbinding.ViewBinding
 import coil3.dispose
+import com.lagradost.cloudstream3.mvvm.safe
 import java.util.WeakHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -30,15 +34,77 @@ abstract class NoStateAdapter<T : Any>(
  * as it makes coil fuck up, and theming.
  * */
 fun newSharedPool(lambda: RecyclerView.RecycledViewPool.() -> Unit = { }): Pair<WeakHashMap<Context, RecyclerView.RecycledViewPool>, RecyclerView.RecycledViewPool.() -> Unit> =
-    WeakHashMap<Context, RecyclerView.RecycledViewPool>() to lambda
+    (WeakHashMap<Context, RecyclerView.RecycledViewPool>() to lambda).also { pool ->
+        synchronized(sharedPools) { sharedPools.add(pool.first) }
+    }
+
+private val sharedPools = ArrayList<WeakHashMap<Context, RecyclerView.RecycledViewPool>>()
+
+/** The spare views hold on to the activity they were made for, so they have to go with it */
+fun releaseSharedPools(activity: Activity) {
+    val pools = synchronized(sharedPools) { sharedPools.toList() }
+    for (pool in pools) synchronized(pool) { pool.remove(activity)?.clear() }
+}
+
+private fun Pair<WeakHashMap<Context, RecyclerView.RecycledViewPool>, RecyclerView.RecycledViewPool.() -> Unit>.poolOf(
+    context: Context
+): RecyclerView.RecycledViewPool = synchronized(first) {
+    first.getOrPut(context) {
+        val pool = RecyclerView.RecycledViewPool().apply(second)
+        // A pool throws all views away when the last list that uses it gives up its adapter. Going
+        // from page to page would then make every poster again, so an empty list always uses it
+        if (context is Activity) RecyclerView(context).apply {
+            setRecycledViewPool(pool)
+            adapter = object : RecyclerView.Adapter<ViewHolder>() {
+                override fun getItemCount() = 0
+                override fun onBindViewHolder(holder: ViewHolder, position: Int) = Unit
+                override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder =
+                    throw NotImplementedError()
+            }
+        }
+        pool
+    }
+}
+
+/**
+ * Gives the views of this list back to its pool, for the next page that shows the same kind. Only
+ * for when the list goes away, see [releaseSharedPools] for when the whole activity does.
+ */
+fun RecyclerView.recycleViews() {
+    // Not adapter = null, that would empty the pool
+    if (adapter != null) swapAdapter(null, true)
+}
 
 /** Sets the shared pool of the recyclerview */
 fun RecyclerView.setRecycledViewPool(pool: Pair<WeakHashMap<Context, RecyclerView.RecycledViewPool>, RecyclerView.RecycledViewPool.() -> Unit>) {
     val ctx = context ?: return
-    synchronized(pool.first) {
-        this.setRecycledViewPool(pool.first.getOrPut(ctx) {
-            RecyclerView.RecycledViewPool().apply(pool.second)
-        })
+    this.setRecycledViewPool(pool.poolOf(ctx))
+}
+
+/**
+ * Makes spare views for the pool of this list while the app has nothing else to do, one at a time
+ * so that a button press never waits for more than one. Scrolling through a page for the first time
+ * otherwise makes them in the middle of the movement, a whole row of them in one frame.
+ */
+fun RecyclerView.prepareViews(
+    pool: Pair<WeakHashMap<Context, RecyclerView.RecycledViewPool>, RecyclerView.RecycledViewPool.() -> Unit>,
+    adapter: RecyclerView.Adapter<*>,
+    viewType: Int,
+    count: Int,
+) {
+    val target = pool.poolOf(context)
+    val handler = Handler(Looper.getMainLooper())
+    var left = count - target.getRecycledViewCount(viewType)
+    if (left <= 0) return
+    Looper.myQueue().addIdleHandler {
+        if (left-- <= 0 || !isAttachedToWindow) return@addIdleHandler false
+        val made = safe {
+            target.putRecycledView(adapter.createViewHolder(this, viewType))
+            true
+        }
+        // The queue only reports being idle again after another message
+        handler.post { }
+        made == true
     }
 }
 
@@ -184,8 +250,20 @@ abstract class BaseAdapter<
     private fun getState(holder: ViewHolderState<S>): S? =
         layoutManagerStates[id]?.get(holder.absoluteAdapterPosition) as? S
 
+    /** See [finishState] */
+    var isStateFinal = false
+        private set
+
+    /**
+     * Saves nothing from now on. For a list inside of a row that went into the pool: its views are
+     * given back only when the row is used again, and what they save then is long out of date.
+     */
+    fun finishState() {
+        isStateFinal = true
+    }
+
     private fun setState(holder: ViewHolderState<S>) {
-        if (id == 0) return
+        if (id == 0 || isStateFinal) return
         if (!layoutManagerStates.contains(id)) {
             layoutManagerStates[id] = HashMap()
         }
@@ -302,6 +380,8 @@ abstract class BaseAdapter<
     companion object {
         val layoutManagerStates = hashMapOf<Int, HashMap<Int, Any?>>()
         fun clearImage(image: ImageView?) {
+            // The picture itself stays in the spare view. As long as it is there, it does not have to
+            // be read and decoded again when the same poster scrolls back in
             image?.dispose()
         }
 
