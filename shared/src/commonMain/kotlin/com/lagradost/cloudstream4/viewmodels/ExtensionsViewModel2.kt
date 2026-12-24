@@ -298,8 +298,14 @@ data class DerivedRepositoryState(
         val isNotDownloaded = !isDownloaded
 
         val newCountOfTypes = countOfTypes.copyOf()
+        // The reverse of adding. It added here as well, so the type filters of a repository that
+        // was reloaded or removed only ever grew
         for (type in value.info.tvTypes) {
-            newCountOfTypes[type.ordinal] = newCountOfTypes[type.ordinal] + 1
+            newCountOfTypes[type.ordinal] = maxOf(0, newCountOfTypes[type.ordinal] - 1)
+        }
+        if (value.info.tvTypes.isEmpty()) {
+            val others = TvType.Others.ordinal
+            newCountOfTypes[others] = maxOf(0, newCountOfTypes[others] - 1)
         }
         val language = if (value.info.language.isNullOrBlank()) "" else value.info.language
         val count = languageCount[language]?.minus(1) ?: 0
