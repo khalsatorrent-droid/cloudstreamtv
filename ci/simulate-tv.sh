@@ -58,6 +58,10 @@ run() { # version, name, share, extra arguments
     ffmpeg -y -loglevel error -i "sim/$version-$name.png" -vf scale=640:-1 -q:v 9 /tmp/shot.jpg &&
       { echo "SCREENSHOT-BEGIN $version-$name"; base64 -w 0 /tmp/shot.jpg; echo; echo "SCREENSHOT-END"; }
     adb logcat -d > "sim/$version-$name-full.txt"
+    echo "--- log of the app"
+    local pid; pid=$(grep -m 1 ' SIM ' "sim/$version-$name-full.txt" | awk '{print $3}')
+    awk -v p="${pid:-none}" '$3 == p' "sim/$version-$name-full.txt" | grep -v ' SIM \|TestRunner' |
+      grep -E ' [EWF] |System.err|ApiError|PluginManager|SyncAPI' | head -n 120 | cut -c 20-260
     echo "--- log"
     grep -E ' [EWF] |ActivityTaskManager|ANR' "sim/$version-$name-full.txt" | grep -vE 'dex2oat|CPU variant|chatty|gralloc|netmgr|wifi' |
       tail -n 90 | cut -c 20-260
@@ -91,6 +95,7 @@ for version in old new; do
   fi
   # First at full speed, to see that everything works
   run $version check 1000 -e class $SIM.TvSimulationTest
+  grep -q 'DONE' "sim/$version-check.txt" || continue
   run $version smooth1 $SLOW -e class $SIM.TvSimulationTest
   run $version smooth2 $SLOW -e class $SIM.TvSimulationTest
   run $version profile $SLOW -e class $SIM.TvSimulationTest -e profile true

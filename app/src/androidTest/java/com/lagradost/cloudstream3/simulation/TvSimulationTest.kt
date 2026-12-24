@@ -9,19 +9,24 @@ import android.os.SystemClock
 import android.util.Base64
 import android.view.KeyEvent
 import android.view.View
+import androidx.lifecycle.ViewModelProvider
 import androidx.navigation.fragment.NavHostFragment
 import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.R
+import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.simulation.SmoothnessMeter.Companion.log
+import com.lagradost.cloudstream3.ui.home.HomeViewModel
 import com.lagradost.cloudstream3.ui.player.GeneratorPlayer
 import com.lagradost.cloudstream3.ui.search.SearchFragment
+import com.lagradost.cloudstream3.ui.settings.Globals
 import com.lagradost.cloudstream3.ui.setup.HAS_DONE_SETUP_KEY
 import com.lagradost.cloudstream3.utils.DataStoreHelper
 import org.junit.Assert.assertNotNull
@@ -142,8 +147,27 @@ class TvSimulationTest {
         )
         waitFor("the app to open") { activity != null && activity!!.hasWindowFocus() }
         log("RESULT start | window after ${SystemClock.elapsedRealtime() - start} ms")
-        waitFor("the home rows") {
-            (find<RecyclerView>(R.id.home_master_recycler)?.childCount ?: 0) >= 2
+        val home = R.id.navigation_home
+        step("home rows") {
+            try {
+                waitFor("the home rows", 40_000) {
+                    // The first item is the big preview, which can fill the screen by itself
+                    find<RecyclerView>(R.id.home_master_recycler)?.let {
+                        it.childCount > 0 && (it.adapter?.itemCount ?: 0) >= 3
+                    } == true
+                }
+            } catch (t: Throwable) {
+                val rows = find<RecyclerView>(R.id.home_master_recycler)
+                log("STATE page ${DataStoreHelper.currentHomePage} | all ${APIHolder.allProviders.map { it.name }} | apis ${APIHolder.apis.map { it.name }}")
+                log("STATE setup ${getKey<Boolean>(HAS_DONE_SETUP_KEY)} | layout tv ${Globals.isLayout(Globals.TV)} | loaded ${PluginManager.loadedOnlinePlugins} safe ${PluginManager.isSafeMode()}")
+                log("STATE recycler $rows children ${rows?.childCount} items ${rows?.adapter?.itemCount}")
+                onMain {
+                    log("STATE destination ${navHost.navController.currentDestination} fragments ${navHost.childFragmentManager.fragments}")
+                    val model = ViewModelProvider(activity as MainActivity)[HomeViewModel::class.java]
+                    log("STATE model ${model.apiName.value} | ${model.page.value.toString().take(600)}")
+                }
+                throw t
+            }
         }
         log("RESULT start | rows after ${SystemClock.elapsedRealtime() - start} ms")
         val meter = SmoothnessMeter(activity!!, profile)
@@ -151,7 +175,6 @@ class TvSimulationTest {
 
         // ---- Home
         fun destination() = navHost.navController.currentDestination?.id
-        val home = onMain { destination() }
         picture("home")
         step("home") {
             meter.measure("home down") { press(KeyEvent.KEYCODE_DPAD_DOWN, 24, 170) }
