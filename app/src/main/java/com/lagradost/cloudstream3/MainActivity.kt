@@ -1707,8 +1707,13 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
 
         ioSafe {
             initAll()
-            // No duplicates (which can happen by registerMainAPI)
-            apis = allProviders.distinctBy { it }
+            // Extensions register themselves at the same time. Without the lock one that did so in
+            // between was missing until the next start, and names could lead to another provider
+            allProviders.withLock {
+                // No duplicates (which can happen by registerMainAPI)
+                apis = allProviders.distinctBy { it }
+                APIHolder.apiMap = null
+            }
         }
 
         //  val navView: BottomNavigationView = findViewById(R.id.nav_view)

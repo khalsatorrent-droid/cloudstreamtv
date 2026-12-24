@@ -1,0 +1,215 @@
+package com.lagradost.cloudstream3.simulation
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.View
+import androidx.navigation.fragment.NavHostFragment
+import androidx.preference.PreferenceManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.lagradost.cloudstream3.APIHolder
+import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
+import com.lagradost.cloudstream3.CommonActivity
+import com.lagradost.cloudstream3.MainActivity
+import com.lagradost.cloudstream3.R
+import com.lagradost.cloudstream3.simulation.SmoothnessMeter.Companion.log
+import com.lagradost.cloudstream3.ui.player.GeneratorPlayer
+import com.lagradost.cloudstream3.ui.search.SearchFragment
+import com.lagradost.cloudstream3.ui.setup.HAS_DONE_SETUP_KEY
+import com.lagradost.cloudstream3.utils.DataStoreHelper
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.FixMethodOrder
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.MethodSorters
+
+/**
+ * Uses the app like somebody with a remote does, on the TV layout, and measures how smooth it is.
+ * See .github/workflows/tv-simulation.yml, which slows the emulator down to about the speed of a
+ * Fire TV stick. The results are in the log with the tag "SIM".
+ */
+@RunWith(AndroidJUnit4::class)
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+class TvSimulationTest {
+    private val instrumentation: Instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val profile = InstrumentationRegistry.getArguments().getString("profile") == "true"
+
+    private fun <T> onMain(block: () -> T): T {
+        var result: Result<T>? = null
+        instrumentation.runOnMainSync { result = runCatching(block) }
+        return result!!.getOrThrow()
+    }
+
+    private fun waitFor(what: String, timeoutMs: Long = 60_000, condition: () -> Boolean): Long {
+        val start = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - start < timeoutMs) {
+            if (onMain { runCatching(condition).getOrDefault(false) }) return SystemClock.elapsedRealtime() - start
+            SystemClock.sleep(30)
+        }
+        throw AssertionError("Waited ${timeoutMs / 1000} s for: $what")
+    }
+
+    private fun press(code: Int, times: Int = 1, everyMs: Long = 150) = repeat(times) {
+        val start = SystemClock.elapsedRealtime()
+        instrumentation.sendKeyDownUpSync(code)
+        SystemClock.sleep((everyMs - (SystemClock.elapsedRealtime() - start)).coerceAtLeast(5))
+    }
+
+    private val activity: Activity? get() = CommonActivity.activity as? MainActivity
+    private val navHost
+        get() = (activity as MainActivity).supportFragmentManager
+            .findFragmentById(R.id.nav_host_fragment) as NavHostFragment
+
+    private fun <T : View> find(id: Int): T? = activity?.findViewById(id)
+
+    /** A fixed amount of work, to compare the speed of the machine with a real stick */
+    private fun cpuScore(): Long {
+        fun work(): Int {
+            var x = 1
+            for (i in 0 until 20_000_000) x = x * 31 + (x ushr 3) + i
+            return x
+        }
+        work()
+        val start = SystemClock.elapsedRealtimeNanos()
+        val result = work()
+        return (SystemClock.elapsedRealtimeNanos() - start) / 1_000_000 + (result and 0)
+    }
+
+    @Test
+    fun use_the_app_with_a_remote() {
+        val context = instrumentation.targetContext
+        val video = instrumentation.context.assets.open("sim.mp4").use { it.readBytes() }
+        val server = SimServer(video)
+
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+            .putInt(context.getString(R.string.app_layout_key), 1)
+            .putBoolean(context.getString(R.string.auto_update_key), false)
+            .putBoolean(context.getString(R.string.auto_update_plugins_key), false)
+            .commit()
+        setKey(HAS_DONE_SETUP_KEY, true)
+        setKey(context.getString(R.string.jsdelivr_proxy_key), false)
+        val providers = listOf("Simulation", "Second", "Third", "Fourth").map { SimProvider(server.url, it) }
+        for (provider in providers) {
+            APIHolder.allProviders.add(provider)
+            APIHolder.addPluginMapping(provider)
+        }
+        DataStoreHelper.currentHomePage = "Simulation"
+
+        log("CPU ${cpuScore()} ms for the fixed work (profile=$profile)")
+
+        val start = SystemClock.elapsedRealtime()
+        context.startActivity(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        waitFor("the app to open") { activity != null && activity!!.hasWindowFocus() }
+        log("RESULT start | window after ${SystemClock.elapsedRealtime() - start} ms")
+        waitFor("the home rows") {
+            (find<RecyclerView>(R.id.home_master_recycler)?.childCount ?: 0) >= 2
+        }
+        log("RESULT start | rows after ${SystemClock.elapsedRealtime() - start} ms")
+        val meter = SmoothnessMeter(activity!!, profile)
+        meter.measure("home settles") { SystemClock.sleep(5000) }
+
+        // ---- Home
+        meter.measure("home down") { press(KeyEvent.KEYCODE_DPAD_DOWN, 24, 170) }
+        meter.measure("home right") { press(KeyEvent.KEYCODE_DPAD_RIGHT, 45, 90) }
+        meter.measure("home left") { press(KeyEvent.KEYCODE_DPAD_LEFT, 20, 90) }
+        meter.measure("home up") { press(KeyEvent.KEYCODE_DPAD_UP, 18, 120) }
+        meter.measure("home down again") { press(KeyEvent.KEYCODE_DPAD_DOWN, 16, 120) }
+
+        // ---- Details
+        fun destination() = navHost.navController.currentDestination?.id
+        val home = onMain { destination() }
+        repeat(3) { round ->
+            meter.measure("open details ${round + 1}") {
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                waitFor("the details page") {
+                    destination() != home && find<RecyclerView>(R.id.result_episodes)?.adapter?.itemCount ?: 0 > 5
+                }
+                SystemClock.sleep(1500)
+            }
+            if (round == 0) {
+                meter.measure("details keys") {
+                    press(KeyEvent.KEYCODE_DPAD_DOWN, 4, 250)
+                    press(KeyEvent.KEYCODE_DPAD_RIGHT, 4, 200)
+                    press(KeyEvent.KEYCODE_DPAD_UP, 4, 250)
+                }
+            }
+            meter.measure("back home ${round + 1}") {
+                // The episode list closes first
+                repeat(4) {
+                    if (onMain { destination() } != home) press(KeyEvent.KEYCODE_BACK, 1, 700)
+                }
+                waitFor("home") { destination() == home }
+                SystemClock.sleep(700)
+            }
+            press(KeyEvent.KEYCODE_DPAD_RIGHT, 1, 300)
+        }
+
+        // ---- Search in all extensions
+        meter.measure("search") {
+            onMain {
+                navHost.navController.navigate(
+                    R.id.navigation_search,
+                    Bundle().apply { putString(SearchFragment.SEARCH_QUERY, "film") })
+            }
+            SystemClock.sleep(3500)
+        }
+        meter.measure("search keys") {
+            press(KeyEvent.KEYCODE_DPAD_DOWN, 8, 200)
+            press(KeyEvent.KEYCODE_DPAD_RIGHT, 30, 90)
+        }
+        onMain { navHost.navController.navigate(R.id.navigation_home) }
+        SystemClock.sleep(1500)
+
+        // ---- Player
+        val card = SimProvider(server.url).let { "${providers[0].mainUrl}/title/7" }
+        onMain {
+            (activity as MainActivity).loadResultForTest(card)
+        }
+        waitFor("the details page") {
+            (find<RecyclerView>(R.id.result_episodes)?.adapter?.itemCount ?: 0) > 5
+        }
+        SystemClock.sleep(1500)
+        fun player() = navHost.childFragmentManager.fragments.firstNotNullOfOrNull { it as? GeneratorPlayer }?.player
+        meter.measure("open player") {
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            val took = waitFor("the video to play") { (player()?.getPosition() ?: 0) > 500 }
+            log("RESULT player | playing after $took ms")
+        }
+        meter.measure("playing") { SystemClock.sleep(5000) }
+        meter.measure("player controls") {
+            press(KeyEvent.KEYCODE_DPAD_CENTER, 1, 600)
+            press(KeyEvent.KEYCODE_DPAD_RIGHT, 5, 200)
+            press(KeyEvent.KEYCODE_DPAD_DOWN, 1, 300)
+            press(KeyEvent.KEYCODE_DPAD_RIGHT, 5, 200)
+        }
+        val position = onMain { player()?.getPosition() }
+        assertNotNull(position)
+        assertTrue(position!! > 500)
+        log("RESULT player | position $position, server requests ${server.requests.get()}, sent ${server.bytesSent.get() / 1024} KB")
+
+        meter.measure("leave player") {
+            repeat(6) {
+                if (onMain { player() } != null) press(KeyEvent.KEYCODE_BACK, 1, 700)
+            }
+        }
+        assertTrue("The player is still open", onMain { player() } == null)
+        val runtime = Runtime.getRuntime()
+        log("RESULT memory | heap ${(runtime.totalMemory() - runtime.freeMemory()) / 1048576} MB, native ${android.os.Debug.getNativeHeapAllocatedSize() / 1048576} MB")
+        log("DONE")
+        server.close()
+    }
+
+    private fun MainActivity.loadResultForTest(url: String) {
+        com.lagradost.cloudstream3.utils.AppContextUtils.run {
+            loadResult(url, "Simulation", "Film with a name 7")
+        }
+    }
+}

@@ -25,6 +25,8 @@ object LiveHelper {
         val liveManager = LiveManager(player)
         val listener = object : Player.Listener {
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                // Without a video there is no window, asking for it throws
+                if (timeline.isEmpty) return
                 val window = Timeline.Window()
                 timeline.getWindow(player.currentMediaItemIndex, window)
                 if (window.isDynamic) {
