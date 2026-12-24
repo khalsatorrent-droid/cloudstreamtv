@@ -25,7 +25,12 @@ jobs:
   simulate:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'simulate')
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # This version, and the one to compare with
+        version: [new, old]
     steps:
     - uses: actions/checkout@v6
       with:
@@ -55,14 +60,15 @@ jobs:
         ls -la app/src/androidTest/assets
 
     - name: Build this version
+      if: matrix.version == 'new'
       run: |
         chmod +x gradlew
         ./gradlew -PsimulateRelease assembleStableRelease assembleStableReleaseAndroidTest
         mkdir -p sim/new && find app/build/outputs/apk -name '*.apk' -exec cp {} sim/new/ \; && ls -la sim/new
 
     - name: Build the version to compare with
+      if: matrix.version == 'old'
       run: |
-        [ -e ci/simulate-new-only ] && exit 0
         mkdir -p /tmp/keep && cp -r app/src/androidTest app/build.gradle.kts /tmp/keep/
         git checkout --force "$(git rev-parse "origin/${{ inputs.compare || 'master' }}" 2>/dev/null || echo '${{ inputs.compare }}')"
         rm -rf app/src/androidTest/assets
@@ -70,7 +76,7 @@ jobs:
         cp /tmp/keep/build.gradle.kts app/build.gradle.kts
         # Tests of single classes only build with the version they were written for
         rm -f app/src/androidTest/java/com/lagradost/cloudstream3/simulation/ComponentSimulationTest.kt
-        rm -rf app/build/outputs/apk
+        chmod +x gradlew
         ./gradlew -PsimulateRelease assembleStableRelease assembleStableReleaseAndroidTest
         mkdir -p sim/old && find app/build/outputs/apk -name '*.apk' -exec cp {} sim/old/ \; && ls -la sim/old
         git checkout --force "$GITHUB_SHA"
@@ -114,7 +120,7 @@ jobs:
     - uses: actions/upload-artifact@v7
       if: always()
       with:
-        name: tv-simulation
+        name: tv-simulation-${{ matrix.version }}
         path: |
           sim/*.txt
           sim/*.png
