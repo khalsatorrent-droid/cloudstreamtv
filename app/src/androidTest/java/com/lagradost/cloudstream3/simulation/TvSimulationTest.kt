@@ -145,7 +145,8 @@ class TvSimulationTest {
         context.startActivity(
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
-        waitFor("the app to open") { activity != null && activity!!.hasWindowFocus() }
+        fun waitForWindow() = waitFor("the app to open") { activity != null && activity!!.hasWindowFocus() }
+        if (profile) SmoothnessMeter.sample("start") { waitForWindow() } else waitForWindow()
         log("RESULT start | window after ${SystemClock.elapsedRealtime() - start} ms")
         val home = R.id.navigation_home
         // Without any extension file the app opens the screen to add some

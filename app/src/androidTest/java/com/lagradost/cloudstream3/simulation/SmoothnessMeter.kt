@@ -101,6 +101,17 @@ class SmoothnessMeter(private val activity: Activity, private val profile: Boole
 
     companion object {
         const val TAG = "SIM"
+
+        /** What the main thread does during [block], also before there is a window to measure */
+        fun <T> sample(name: String, block: () -> T): T {
+            val sampler = Sampler().apply { start() }
+            try {
+                return block()
+            } finally {
+                sampler.finish(name)
+            }
+        }
+
         fun log(text: String) {
             Log.i(TAG, text)
         }
