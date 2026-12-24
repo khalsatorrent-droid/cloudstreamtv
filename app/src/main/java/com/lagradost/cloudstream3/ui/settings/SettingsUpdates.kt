@@ -64,8 +64,8 @@ class SettingsUpdates : BasePreferenceFragmentCompat() {
         val context = context ?: CloudStreamApp.context ?: return@getChooseFolderLauncher
         (path ?: uri.toString()).let {
             PreferenceManager.getDefaultSharedPreferences(context).edit {
-                putString(getString(R.string.backup_path_key), uri.toString())
-                putString(getString(R.string.backup_dir_key), it)
+                putString(context.getString(R.string.backup_path_key), uri.toString())
+                putString(context.getString(R.string.backup_dir_key), it)
             }
         }
     }
