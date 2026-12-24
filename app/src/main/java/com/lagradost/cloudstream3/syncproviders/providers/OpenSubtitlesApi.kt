@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.syncproviders.providers
 
 import android.util.Log
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.lagradost.cloudstream3.utils.StringUtils.encodeUri
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.APIHolder.unixTimeMS
 import com.lagradost.cloudstream3.ErrorLoadingException
@@ -109,8 +110,9 @@ class OpenSubtitlesApi : SubtitleAPI() {
         throwIfCantDoRequest()
         val langOpenSubTag = fromCodeToOpenSubtitlesTag(query.lang) ?: query.lang ?: ""
 
-        val imdbId = query.imdbId?.replace("tt", "")?.toInt() ?: 0
-        val queryText = query.query
+        val imdbId = query.imdbId?.replace("tt", "")?.toIntOrNull() ?: 0
+        // Encoded: a title with & in it was cut off there
+        val queryText = query.query.encodeUri()
         val epNum = query.epNumber ?: 0
         val seasonNum = query.seasonNumber ?: 0
         val yearNum = query.year ?: 0

@@ -66,7 +66,7 @@ class LibraryViewModel : ViewModel() {
         private set
 
     fun switchList(name: String) {
-        currentSyncApi = availableSyncApis[availableApiNames.indexOf(name)]
+        currentSyncApi = availableSyncApis.firstOrNull { it.name == name } ?: return
         _currentApiName.postValue(currentSyncApi?.name)
         reloadPages(true)
     }
@@ -99,6 +99,8 @@ class LibraryViewModel : ViewModel() {
                 _currentApiName.postValue(repo.name)
                 _pages.postValue(Resource.Loading())
                 val libraryResource = repo.library()
+                // Another account was chosen while this one answered
+                if (currentSyncApi !== repo) return@let
                 val err = libraryResource.exceptionOrNull()
                 if (err != null) {
                     _pages.postValue(throwAbleToResource(err))

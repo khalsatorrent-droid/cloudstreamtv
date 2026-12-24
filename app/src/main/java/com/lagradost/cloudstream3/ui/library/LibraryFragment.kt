@@ -28,6 +28,7 @@ import com.lagradost.cloudstream3.APIHolder.allProviders
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.openBrowser
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
+import com.lagradost.cloudstream3.CommonActivity.showToast
 import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.SearchResponse
@@ -114,7 +115,8 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
         }
         val position = libraryViewModel.currentPage.value ?: 0
         val pages = (libraryViewModel.pages.value as? Resource.Success)?.value ?: return
-        val hasItems = pages[position].items.isNotEmpty()
+        // Another account can have fewer lists than the page that is still selected
+        val hasItems = pages.getOrNull(position)?.items?.isNotEmpty() == true
         val isPhone = isLayout(PHONE)
 
         binding.libraryRandom.isVisible = isPhone && hasItems
@@ -345,6 +347,7 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
         }
 
         val handler = Handler(Looper.getMainLooper())
+        var tabMediator: TabLayoutMediator? = null
 
         observe(libraryViewModel.pages) { resource ->
             when (resource) {
@@ -390,7 +393,7 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
                             val randomClickListener = View.OnClickListener {
                                 val position = libraryViewModel.currentPage.value ?: 0
                                 val syncIdName = libraryViewModel.currentSyncApi?.syncIdName ?: return@OnClickListener
-                                pages[position].items.randomOrNull()?.let { item ->
+                                pages.getOrNull(position)?.items?.randomOrNull()?.let { item ->
                                     loadLibraryItem(syncIdName, item.syncId, item)
                                 }
                             }
@@ -429,7 +432,10 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
                             viewpager.startAnimation(showAnimation)
                         }
 
-                        TabLayoutMediator(
+                        // Every update of the list made another one on top of the old ones
+                        tabMediator?.detach()
+                        libraryTabLayout.clearOnTabSelectedListeners()
+                        tabMediator = TabLayoutMediator(
                             libraryTabLayout,
                             viewpager,
                         ) { tab, position ->
@@ -446,7 +452,7 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
                             tab.view.setOnFocusChangeListener { _, _ ->
                                 binding.searchBar.setExpanded(true)
                             }
-                        }.attach()
+                        }.also { it.attach() }
 
                         binding.libraryTabLayout.addOnTabSelectedListener(object :
                             TabLayout.OnTabSelectedListener {
@@ -463,14 +469,17 @@ class LibraryFragment : BaseFragment<FragmentLibraryBinding>(
                 }
 
                 is Resource.Loading -> {
+                    handler.removeCallbacks(startLoading)
+                    handler.removeCallbacks(stopLoading)
                     // Only start loading after 200ms to prevent loading cached lists
                     handler.postDelayed(startLoading, 200)
                 }
 
                 is Resource.Failure -> {
+                    // When it fails fast the loading has not even started, and would never stop
+                    handler.removeCallbacks(startLoading)
                     stopLoading.run()
-                    // No user indication it failed :(
-                    // TODO
+                    showToast(resource.errorString.ifBlank { getString(R.string.error) })
                 }
             }
         }

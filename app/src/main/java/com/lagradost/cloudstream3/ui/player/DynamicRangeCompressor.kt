@@ -103,7 +103,8 @@ class DynamicRangeCompressor : AudioProcessor {
         makeupGain = getKey<Float>(COMPRESSOR_MAKEUP_KEY) ?: 12f
     }
 
-    private var format       = AudioFormat.NOT_SET
+    /** Set by configure, in use after the next flush. Sound of the old format can still come before that */
+    private var pendingFormat = AudioFormat.NOT_SET
     private var isFloat      = false
     private var sampleRate   = 44100
     private var channelCount = 2
@@ -118,6 +119,8 @@ class DynamicRangeCompressor : AudioProcessor {
     private var lastReleaseMs  = -1f
     private var lastSampleRate = -1
 
+    /** Reused for every output, the sink has always taken all of it before the next input */
+    private var buffer: ByteBuffer = AudioProcessor.EMPTY_BUFFER
     private var outputBuffer: ByteBuffer = AudioProcessor.EMPTY_BUFFER
     private var inputEnded = false
 
@@ -126,22 +129,17 @@ class DynamicRangeCompressor : AudioProcessor {
     override fun configure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT &&
             inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT) {
+            pendingFormat = AudioFormat.NOT_SET
             return inputAudioFormat  // pass unsupported formats through unchanged
         }
-        format       = inputAudioFormat
-        isFloat      = inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
-        sampleRate   = inputAudioFormat.sampleRate
-        channelCount = inputAudioFormat.channelCount
-        envelope     = 0f
+        pendingFormat = inputAudioFormat
         return inputAudioFormat
     }
 
     // Always active when format is set — toggling isActive() mid-stream has no
     // effect in media3 (only checked at configure() time). We do passthrough
     // in queueInput() instead so enable/disable works immediately.
-    override fun isActive(): Boolean =
-        format != AudioFormat.NOT_SET &&
-        (format.encoding == C.ENCODING_PCM_16BIT || format.encoding == C.ENCODING_PCM_FLOAT)
+    override fun isActive(): Boolean = pendingFormat != AudioFormat.NOT_SET
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         if (!inputBuffer.hasRemaining()) return
@@ -221,11 +219,17 @@ class DynamicRangeCompressor : AudioProcessor {
         envelope = 0f
         outputBuffer = AudioProcessor.EMPTY_BUFFER
         inputEnded = false
+        if (pendingFormat != AudioFormat.NOT_SET) {
+            isFloat = pendingFormat.encoding == C.ENCODING_PCM_FLOAT
+            sampleRate = pendingFormat.sampleRate
+            channelCount = pendingFormat.channelCount
+        }
     }
 
     override fun reset() {
+        pendingFormat = AudioFormat.NOT_SET
         flush()
-        format = AudioFormat.NOT_SET
+        buffer = AudioProcessor.EMPTY_BUFFER
         isFloat = false
     }
 
@@ -241,11 +245,14 @@ class DynamicRangeCompressor : AudioProcessor {
     }
 
     private fun replaceOutputBuffer(size: Int): ByteBuffer {
-        if (outputBuffer.capacity() < size) {
-            outputBuffer = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
+        // This made a new buffer for every piece of sound, about 50 per second, also when the
+        // compressor was off. On a stick the memory cleanup after that costs frames
+        if (buffer.capacity() < size) {
+            buffer = ByteBuffer.allocateDirect(size).order(ByteOrder.nativeOrder())
         } else {
-            outputBuffer.clear()
+            buffer.clear()
         }
+        outputBuffer = buffer
         return outputBuffer
     }
 

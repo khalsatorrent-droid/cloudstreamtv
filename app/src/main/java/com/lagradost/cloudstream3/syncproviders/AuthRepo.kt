@@ -8,6 +8,8 @@ import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.syncproviders.AccountManager.Companion.NONE_ID
 import com.lagradost.cloudstream3.utils.txt
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** General-purpose repo */
 class PlainAuthRepo(api: AuthAPI) : AuthRepo(api)
@@ -28,18 +30,24 @@ abstract class AuthRepo(open val api: AuthAPI) {
 
     companion object {
         private val oauthPayload: MutableMap<String, String?> = mutableMapOf()
+
+        /** A refresh token often works only once, two requests must not both use it */
+        private val refreshLock = Mutex()
     }
 
     @Throws
     protected suspend fun freshAuth(): AuthData? {
         val data = authData() ?: return null
-        if (data.token.isAccessTokenExpired()) {
-            val newToken = api.refreshToken(data.token) ?: return null
-            val newAuth = AuthData(user = data.user, token = newToken)
+        if (!data.token.isAccessTokenExpired()) return data
+        return refreshLock.withLock {
+            // Another request may have refreshed it while this one waited
+            val current = authData() ?: return@withLock null
+            if (!current.token.isAccessTokenExpired()) return@withLock current
+            val newToken = api.refreshToken(current.token) ?: return@withLock null
+            val newAuth = AuthData(user = current.user, token = newToken)
             refreshUser(newAuth)
-            return newAuth
+            newAuth
         }
-        return data
     }
 
     @Throws
@@ -134,11 +142,10 @@ abstract class AuthRepo(open val api: AuthAPI) {
         )
 
         val currentAccounts = AccountManager.accounts(idPrefix)
-        if (currentAccounts.any { it.user.id == newAccount.user.id }) {
-            throw ErrorLoadingException("Already logged into this account")
-        }
-
-        val newAccounts = currentAccounts + newAccount
+        // Signing in again is how an account whose login has run out starts to work again. It was
+        // refused as "already logged in" until the user signed out first
+        val newAccounts =
+            currentAccounts.filter { it.user.id != newAccount.user.id }.toTypedArray() + newAccount
         AccountManager.updateAccounts(idPrefix, newAccounts)
         AccountManager.updateAccountsId(idPrefix, user.id)
         if (this is SyncRepo) {

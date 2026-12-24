@@ -76,7 +76,11 @@ abstract class AccountManager {
 
         fun updateAccountIds() {
             val ids = mutableMapOf<String, Int>()
+            // The accounts belong to the profile too. Without this the new profile kept the list of
+            // the one before and seemed signed out everywhere until the app was restarted
+            val data = mutableMapOf<String, Array<AuthData>>()
             for (api in allApis) {
+                data[api.idPrefix] = accounts(api.idPrefix)
                 ids.put(
                     api.idPrefix,
                     getKey<Int>(
@@ -85,6 +89,9 @@ abstract class AccountManager {
                         NONE_ID
                     ) ?: NONE_ID
                 )
+            }
+            synchronized(cachedAccounts) {
+                cachedAccounts = data
             }
             synchronized(cachedAccountIds) {
                 cachedAccountIds = ids
