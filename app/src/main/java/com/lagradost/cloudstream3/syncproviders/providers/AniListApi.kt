@@ -88,9 +88,9 @@ class AniListApi : SyncAPI() {
 
     override suspend fun search(auth: AuthData?, query: String): List<SyncAPI.SyncSearchResult>? {
         val data = searchShows(query) ?: return null
-        return data.data?.page?.media?.map {
+        return data.data?.page?.media?.mapNotNull {
             SyncAPI.SyncSearchResult(
-                it.title.romaji ?: return null,
+                it.title.romaji ?: return@mapNotNull null,
                 this.name,
                 it.id.toString(),
                 getUrlFromId(it.id),
@@ -270,7 +270,9 @@ class AniListApi : SyncAPI() {
                     // headers = mapOf(),
                     data = data, // (if (vars == null) mapOf("query" to q) else mapOf("query" to q, "variables" to vars))
                     timeout = 5000 // REASONABLE TIMEOUT
-                ).text.replace("\\", "")
+                    // Without the backslashes a title with quotes in it ("Oshi no Ko") broke the
+                    // whole answer, and nothing was found
+                ).text
                 return parseJson<GetSearchRoot>(res)
             } catch (e: Exception) {
                 logError(e)
