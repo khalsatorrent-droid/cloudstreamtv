@@ -86,7 +86,7 @@ jobs:
       run: |
         TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
         for apk in sim/*/*androidTest*.apk; do
-          python3 ci/drop-desugar-dex.py "$apk" /tmp/test.apk
+          python3 ci/drop-duplicate-classes.py "$apk" /tmp/test.apk $(ls "$(dirname "$apk")"/*.apk | grep -v androidTest)
           "$TOOLS/zipalign" -f -p 4 /tmp/test.apk "$apk"
           "$TOOLS/apksigner" sign --ks ~/.android/debug.keystore --ks-pass pass:android "$apk"
         done
