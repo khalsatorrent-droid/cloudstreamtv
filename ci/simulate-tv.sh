@@ -6,7 +6,7 @@ TEST=$APP.test
 RUNNER=$TEST/androidx.test.runner.AndroidJUnitRunner
 FAILED=0
 
-# A Fire TV Stick 4K Plus has four small cores at 2.0 GHz, each about an eighth as fast as one of
+# A Fire TV Stick 4K Plus has four small cores at 2.0 GHz, each about a sixth as fast as one of
 # this machine. Every virtual core gets that share of a real one, a millisecond at a time.
 slow_down() {
   local share_ms=$1
@@ -44,23 +44,31 @@ run() { # version, name, share, extra arguments
   adb shell am force-stop $APP; adb shell pm clear $APP > /dev/null
   adb logcat -c; set_speed "$share"
   timeout 900 adb shell am instrument -w "$@" $RUNNER | tee "sim/$version-$name-instrument.txt" | tail -n 25
+  local ok=0
   grep -q "^OK" "sim/$version-$name-instrument.txt" || {
-    FAILED=1; echo "!!! $version $name failed"
+    ok=1; FAILED=1; echo "!!! $version $name failed"
+    full_speed
+    adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'
     adb exec-out screencap -p > "sim/$version-$name.png"
     # Small enough to look at from the log alone
-    convert "sim/$version-$name.png" -resize 640 -quality 60 /tmp/shot.jpg 2>/dev/null &&
+    ffmpeg -y -loglevel error -i "sim/$version-$name.png" -vf scale=640:-1 -q:v 9 /tmp/shot.jpg &&
       { echo "SCREENSHOT-BEGIN $version-$name"; base64 -w 0 /tmp/shot.jpg; echo; echo "SCREENSHOT-END"; }
     adb logcat -d > "sim/$version-$name-full.txt"
+    echo "--- log"
+    grep -E ' [EWF] |ActivityTaskManager|ANR' "sim/$version-$name-full.txt" | grep -vE 'dex2oat|CPU variant|chatty|gralloc|netmgr|wifi' |
+      tail -n 90 | cut -c 20-260
   }
   full_speed
   adb logcat -d -s SIM AndroidRuntime > "sim/$version-$name.txt"
   grep -h 'SIM *:' "sim/$version-$name.txt" | sed 's/.*SIM *: //'
   grep -h 'E AndroidRuntime' "sim/$version-$name.txt" | cut -c 32- | head -n 40
+  return $ok
 }
 
 adb shell getprop ro.build.version.release; adb shell cat /proc/meminfo | head -n 2
 adb shell settings put global package_verifier_enable 0
-slow_down 8000
+SLOW=6000
+slow_down $SLOW
 full_speed
 
 SIM="$APP.simulation"
@@ -74,8 +82,10 @@ for version in old new; do
   if [ "$version" = new ]; then
     run new components 2000 -e class $SIM.ComponentSimulationTest
   fi
-  run $version smooth1 8000 -e class $SIM.TvSimulationTest
-  run $version smooth2 8000 -e class $SIM.TvSimulationTest
-  run $version profile 8000 -e class $SIM.TvSimulationTest -e profile true
+  # First at full speed, to see that everything works
+  run $version check 1000 -e class $SIM.TvSimulationTest || continue
+  run $version smooth1 $SLOW -e class $SIM.TvSimulationTest
+  run $version smooth2 $SLOW -e class $SIM.TvSimulationTest
+  run $version profile $SLOW -e class $SIM.TvSimulationTest -e profile true
 done
 exit $FAILED
