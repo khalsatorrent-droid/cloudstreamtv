@@ -178,6 +178,8 @@ class TvSimulationTest {
         }
         log("RESULT start | rows after ${SystemClock.elapsedRealtime() - start} ms")
         val meter = SmoothnessMeter(activity!!, profile)
+        log("RESULT start | main ${onMain { SystemClock.currentThreadTimeMillis() }} ms of work, app ${android.os.Process.getElapsedCpuTime()} ms")
+        meter.memory("start")
         meter.measure("home settles") { SystemClock.sleep(5000) }
 
         // ---- Home
@@ -190,6 +192,8 @@ class TvSimulationTest {
             meter.measure("home up") { press(KeyEvent.KEYCODE_DPAD_UP, 18, 120) }
             meter.measure("home down again") { press(KeyEvent.KEYCODE_DPAD_DOWN, 16, 120) }
         }
+
+        meter.memory("home")
 
         // ---- Details
         // The first tile of a row is "See all"
@@ -221,6 +225,8 @@ class TvSimulationTest {
             press(KeyEvent.KEYCODE_DPAD_RIGHT, 1, 300)
         }
 
+        meter.memory("details")
+
         // ---- Search in all extensions
         step("search") {
             meter.measure("search") {
@@ -232,12 +238,13 @@ class TvSimulationTest {
                 SystemClock.sleep(3500)
             }
             meter.measure("search keys") {
-                log("STATE search focus before ${onMain { activity?.currentFocus }}")
+                // The keyboard of the emulator takes the arrows while the text has the focus
+                onMain { find<RecyclerView>(R.id.search_master_recycler)?.requestFocus() }
                 press(KeyEvent.KEYCODE_DPAD_DOWN, 8, 200)
-                log("STATE search focus after ${onMain { activity?.currentFocus }}")
                 press(KeyEvent.KEYCODE_DPAD_RIGHT, 30, 90)
             }
         }
+        meter.memory("search")
         onMain { navHost.navController.navigate(R.id.navigation_home) }
         SystemClock.sleep(1500)
 
@@ -270,6 +277,7 @@ class TvSimulationTest {
             log("RESULT player | position $position, server requests ${server.requests.get()}, sent ${server.bytesSent.get() / 1024} KB")
 
             if (!profile) picture("playing")
+            meter.memory("player")
             meter.measure("leave player") {
                 repeat(6) {
                     if (onMain { player() } != null) press(KeyEvent.KEYCODE_BACK, 1, 700)
@@ -277,8 +285,8 @@ class TvSimulationTest {
             }
             assertTrue("The player is still open", onMain { player() } == null)
         }
-        val runtime = Runtime.getRuntime()
-        log("RESULT memory | heap ${(runtime.totalMemory() - runtime.freeMemory()) / 1048576} MB, native ${android.os.Debug.getNativeHeapAllocatedSize() / 1048576} MB")
+        SystemClock.sleep(2000)
+        meter.memory("end")
         log("DONE")
         server.close()
         assertTrue(failures.joinToString("\n"), failures.isEmpty())

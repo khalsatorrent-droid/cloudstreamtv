@@ -5,11 +5,14 @@ import android.os.Debug
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.view.FrameMetrics
 import android.view.Window
 import java.util.Collections
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 /**
  * Measures the work of the main thread per frame: input, animation, layout and drawing. That is
@@ -22,6 +25,24 @@ class SmoothnessMeter(private val activity: Activity, private val profile: Boole
     private val thread = HandlerThread("SimMetrics").apply { start() }
     private val handler = Handler(thread.looper)
 
+    /** How much the main thread worked so far, in ms, without what it waited for */
+    private fun mainThreadWork(): Long {
+        val answer = LinkedBlockingQueue<Long>()
+        activity.runOnUiThread { answer.add(SystemClock.currentThreadTimeMillis()) }
+        return answer.poll(30, TimeUnit.SECONDS) ?: 0
+    }
+
+    fun memory(name: String) {
+        val info = Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }
+        val runtime = Runtime.getRuntime()
+        log(
+            "RESULT memory $name | heap ${(runtime.totalMemory() - runtime.freeMemory()) / 1048576} MB, " +
+                    "native ${Debug.getNativeHeapAllocatedSize() / 1048576} MB, " +
+                    "graphics ${(info.getMemoryStat("summary.graphics")?.toIntOrNull() ?: 0) / 1024} MB, " +
+                    "all ${info.totalPss / 1024} MB"
+        )
+    }
+
     fun measure(name: String, block: () -> Unit) {
         val frames = Collections.synchronizedList(ArrayList<Double>())
         val listener = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
@@ -32,10 +53,14 @@ class SmoothnessMeter(private val activity: Activity, private val profile: Boole
         SystemClock.sleep(50)
 
         val sampler = if (profile) Sampler().apply { start() } else null
+        val workBefore = mainThreadWork()
+        val appBefore = Process.getElapsedCpuTime()
         val gcBefore = Debug.getRuntimeStat("art.gc.gc-count").toLongOrNull() ?: 0
         val start = SystemClock.elapsedRealtime()
         val failure = runCatching(block).exceptionOrNull()
         val took = SystemClock.elapsedRealtime() - start
+        val appWork = Process.getElapsedCpuTime() - appBefore
+        val work = mainThreadWork() - workBefore
         val gc = (Debug.getRuntimeStat("art.gc.gc-count").toLongOrNull() ?: 0) - gcBefore
         sampler?.finish(name)
 
@@ -45,6 +70,7 @@ class SmoothnessMeter(private val activity: Activity, private val profile: Boole
         }
         val sorted = synchronized(frames) { frames.sorted() }
         failure?.let { throw it }
+        log("RESULT work $name | main $work ms | app $appWork ms | took $took ms")
         if (sorted.isEmpty()) return log("RESULT $name | no frames")
         fun at(p: Double) = sorted[((sorted.size - 1) * p).toInt()]
         log(

@@ -55,7 +55,7 @@ run() { # version, name, share, extra arguments
     adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'
     adb exec-out screencap -p > "sim/$version-$name.png"
     # Small enough to look at from the log alone
-    ffmpeg -y -loglevel error -i "sim/$version-$name.png" -vf scale=640:-1 -q:v 9 /tmp/shot.jpg &&
+    command -v ffmpeg > /dev/null && ffmpeg -y -loglevel error -i "sim/$version-$name.png" -vf scale=640:-1 -q:v 9 /tmp/shot.jpg &&
       { echo "SCREENSHOT-BEGIN $version-$name"; base64 -w 0 /tmp/shot.jpg; echo; echo "SCREENSHOT-END"; }
     adb logcat -d > "sim/$version-$name-full.txt"
     echo "--- log of the app"
@@ -69,6 +69,7 @@ run() { # version, name, share, extra arguments
   full_speed
   adb logcat -d -s SIM AndroidRuntime > "sim/$version-$name.txt"
   grep -h 'SIM *:' "sim/$version-$name.txt" | sed 's/.*SIM *: //'
+  adb logcat -d | grep -m 2 'Found duplicate' | cut -c 20-200
   grep -h 'E AndroidRuntime' "sim/$version-$name.txt" | cut -c 32- | head -n 40
   return $ok
 }
@@ -85,8 +86,9 @@ slow_down $SLOW
 full_speed
 
 SIM="$APP.simulation"
-for version in old new; do
-  [ -d sim/$version ] || continue
+install() { # version
+  version=$1
+  [ -d "sim/$version" ] || return 1
   echo "=========== $version"
   adb uninstall $APP > /dev/null 2>&1; adb uninstall $TEST > /dev/null 2>&1
   for apk in sim/$version/*.apk; do
@@ -94,14 +96,25 @@ for version in old new; do
   done
   # Fire OS compiles apps when they are installed
   adb shell cmd package compile -m speed -f $APP
-  if [ "$version" = new ]; then
-    run new components 2000 -e class $SIM.ComponentSimulationTest
-  fi
-  # First at full speed, to see that everything works
+}
+
+works() { # At full speed, to see that everything works
   run $version check 1000 -e class $SIM.TvSimulationTest
-  grep -q 'DONE' "sim/$version-check.txt" || continue
-  run $version smooth1 $SLOW -e class $SIM.TvSimulationTest
-  run $version smooth2 $SLOW -e class $SIM.TvSimulationTest
-  run $version profile $SLOW -e class $SIM.TvSimulationTest -e profile true
-done
+  grep -q 'DONE' "sim/$version-check.txt"
+}
+
+smooth() { run $version "smooth$1" $SLOW -e class $SIM.TvSimulationTest; }
+profile() { run $version profile $SLOW -e class $SIM.TvSimulationTest -e profile true; }
+
+# In turns, so that a machine that gets slower or faster meanwhile does the same to both
+if install new; then
+  run new components 2000 -e class $SIM.ComponentSimulationTest
+  works && smooth 1 && smooth 2
+fi
+if install old; then
+  works && smooth 1 && smooth 2 && smooth 3 && smooth 4 && profile
+fi
+if install new; then
+  smooth 3 && smooth 4 && profile
+fi
 exit $FAILED

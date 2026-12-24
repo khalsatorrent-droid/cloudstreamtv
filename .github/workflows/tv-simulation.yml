@@ -3,7 +3,8 @@ name: TV simulation
 # Runs the app on an Android TV emulator (Android 11 like Fire OS 8, 2 GB of memory), slowed down
 # to about the speed of a Fire TV Stick 4K Plus, and uses it with the remote. The step summary
 # shows how long the main thread needed per frame: above 16.6 ms a frame is dropped at 60 Hz.
-# The app is also built from "compare" (master by default) to compare with.
+# The app is also built from "compare" (master by default), both take turns on the same machine.
+# To run it for a pull request, give that the label "simulate".
 
 on:
   pull_request:
@@ -22,14 +23,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  simulate:
+  build:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'simulate')
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
     strategy:
-      fail-fast: false
       matrix:
-        # This version, and the one to compare with
         version: [new, old]
     steps:
     - uses: actions/checkout@v6
@@ -48,41 +47,33 @@ jobs:
     - name: Make the test video
       run: |
         # The package server of Ubuntu hangs now and then
-        python3 -m pip install --quiet --break-system-packages imageio-ffmpeg ||
-          python3 -m pip install --quiet imageio-ffmpeg
-        mkdir -p ~/.local/bin
-        ln -sf "$(python3 -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" ~/.local/bin/ffmpeg
-        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-        export PATH="$HOME/.local/bin:$PATH"
+        python3 -m pip install --quiet --break-system-packages imageio-ffmpeg
+        FFMPEG="$(python3 -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
         mkdir -p app/src/androidTest/assets
-        ffmpeg -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=24 -f lavfi -i sine=frequency=440 \
+        "$FFMPEG" -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=24 -f lavfi -i sine=frequency=440 \
           -t 90 -c:v libx264 -preset veryfast -b:v 3M -pix_fmt yuv420p -c:a aac -movflags +faststart \
           app/src/androidTest/assets/sim.mp4
-        ls -la app/src/androidTest/assets
 
-    - name: Build this version
-      if: matrix.version == 'new'
-      run: |
-        chmod +x gradlew
-        ./gradlew -PsimulateRelease assembleStableRelease assembleStableReleaseAndroidTest
-        mkdir -p sim/new && find app/build/outputs/apk -name '*.apk' -exec cp {} sim/new/ \; && ls -la sim/new
-
-    - name: Build the version to compare with
+    - name: Take the version to compare with
       if: matrix.version == 'old'
       run: |
-        mkdir -p /tmp/keep && cp -r app/src/androidTest app/build.gradle.kts /tmp/keep/
+        mkdir -p /tmp/keep && cp -r app/src/androidTest app/build.gradle.kts ci /tmp/keep/
         git checkout --force "$(git rev-parse "origin/${{ inputs.compare || 'master' }}" 2>/dev/null || echo '${{ inputs.compare }}')"
         rm -rf app/src/androidTest/assets
         cp -r /tmp/keep/androidTest/assets /tmp/keep/androidTest/java app/src/androidTest/
         cp /tmp/keep/build.gradle.kts app/build.gradle.kts
+        mkdir -p ci && cp /tmp/keep/ci/* ci/
         # Tests of single classes only build with the version they were written for
         rm -f app/src/androidTest/java/com/lagradost/cloudstream3/simulation/ComponentSimulationTest.kt
+
+    - name: Build
+      run: |
         chmod +x gradlew
         ./gradlew -PsimulateRelease assembleStableRelease assembleStableReleaseAndroidTest
-        mkdir -p sim/old && find app/build/outputs/apk -name '*.apk' -exec cp {} sim/old/ \; && ls -la sim/old
-        git checkout --force "$GITHUB_SHA"
+        mkdir -p sim/${{ matrix.version }}
+        find app/build/outputs/apk -name '*.apk' -exec cp {} sim/${{ matrix.version }}/ \;
 
-    - name: Prepare the test APKs
+    - name: Prepare the test APK
       run: |
         TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
         for apk in sim/*/*androidTest*.apk; do
@@ -91,8 +82,28 @@ jobs:
           "$TOOLS/apksigner" sign --ks ~/.android/debug.keystore --ks-pass pass:android "$apk"
         done
 
+    - uses: actions/upload-artifact@v7
+      with:
+        name: apk-${{ matrix.version }}
+        path: sim/
+        retention-days: 3
+
+  simulate:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v6
+
+    - uses: actions/download-artifact@v7
+      with:
+        pattern: apk-*
+        path: sim
+        merge-multiple: true
+
     - name: Enable KVM
       run: |
+        find sim -name '*.apk'
         echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
         sudo udevadm control --reload-rules
         sudo udevadm trigger --name-match=kvm
@@ -115,13 +126,13 @@ jobs:
       if: always()
       run: |
         for v in old new; do
-          echo "## $v"; echo '```'; grep -h 'RESULT\|CPU' sim/$v-*.txt | sed 's/.*SIM *: //' || true; echo '```'
-        done | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "## $v"; echo '```'; grep -h 'RESULT\|CPU' sim/$v-*.txt | sed 's/.*SIM *: //' | sort -u || true; echo '```'
+        done >> "$GITHUB_STEP_SUMMARY"
 
     - uses: actions/upload-artifact@v7
       if: always()
       with:
-        name: tv-simulation-${{ matrix.version }}
+        name: tv-simulation
         path: |
           sim/*.txt
           sim/*.png
