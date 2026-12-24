@@ -927,6 +927,9 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                         homeLoadingError.isVisible = false
                         homeMasterRecycler.isVisible = true
                         homeLoadingShimmer.stopShimmer()
+                        (homeMasterRecycler.adapter as? ParentItemAdapter)?.let { rows ->
+                            HomeChildItemAdapter.prepareRows(homeMasterRecycler, rows)
+                        }
 
                         //home_loaded?.isVisible = true
                         if (toggleRandomButton) {

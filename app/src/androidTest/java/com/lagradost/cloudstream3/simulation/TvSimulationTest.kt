@@ -192,6 +192,8 @@ class TvSimulationTest {
         }
 
         // ---- Details
+        // The first tile of a row is "See all"
+        press(KeyEvent.KEYCODE_DPAD_RIGHT, 1, 500)
         for (round in 0 until 3) step("details ${round + 1}") {
             meter.measure("open details ${round + 1}") {
                 press(KeyEvent.KEYCODE_DPAD_CENTER)
@@ -230,7 +232,9 @@ class TvSimulationTest {
                 SystemClock.sleep(3500)
             }
             meter.measure("search keys") {
+                log("STATE search focus before ${onMain { activity?.currentFocus }}")
                 press(KeyEvent.KEYCODE_DPAD_DOWN, 8, 200)
+                log("STATE search focus after ${onMain { activity?.currentFocus }}")
                 press(KeyEvent.KEYCODE_DPAD_RIGHT, 30, 90)
             }
         }

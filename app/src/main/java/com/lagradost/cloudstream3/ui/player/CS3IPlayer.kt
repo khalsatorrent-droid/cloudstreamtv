@@ -1225,6 +1225,7 @@ class CS3IPlayer : IPlayer {
          * 2. Mem consumption/GC
          * 3. Disk usage, as we simply use the same folder
          * */
+        @Volatile
         private var cronetEngine: CronetEngine? = null
 
         /**
@@ -1312,6 +1313,16 @@ class CS3IPlayer : IPlayer {
             return source
         }
 
+        /**
+         * Makes the network engine while the links are still loading. It is slow to make, and the
+         * main thread was stuck for that long at the moment the video opened.
+         */
+        fun prepareEngine(context: Context, diskCacheSize: Long) {
+            if (cronetEngine != null || useStandardEngine(context)) return
+            ioSafe { tryCreateEngine(context, diskCacheSize) }
+        }
+
+        @Synchronized
         fun tryCreateEngine(context: Context, diskCacheSize: Long): CronetEngine? {
             // Fast case, no need to recreate it
             cronetEngine?.let {
@@ -2872,7 +2883,8 @@ class CS3IPlayer : IPlayer {
                 createVideoSource(
                     link = link,
                     // The standard engine downloads over OkHttp, like NuvioTV, not Cronet
-                    engine = if (useStandardEngine(context)) null
+                    // and a link with its own interceptor always needs OkHttp
+                    engine = if (interceptor != null || useStandardEngine(context)) null
                     else tryCreateEngine(context, simpleCacheSize),
                     interceptor = interceptor
                 )

@@ -41,6 +41,8 @@ object DownloadUtils {
             .data(url)
             // A poster in full size takes up to 24 MB, and a notification shows it tiny
             .size(400)
+            // One in graphics memory has to be read back each time it is sent to the system
+            .allowHardware(false)
             .httpHeaders(NetworkHeaders.Builder().apply {
                 headers?.forEach { (key, value) -> set(key, value) }
             }.build())

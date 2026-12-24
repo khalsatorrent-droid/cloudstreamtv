@@ -111,9 +111,12 @@ object UIHelper {
         @AttrRes textColor: Int? = R.attr.white,
     ) {
         if (view == null) return
-        view.removeAllViews()
         val context = view.context ?: return
         val maxTags = tags.take(10) // Limited because they are too much
+        // Each chip is slow to make, and the page is updated a few times while it loads
+        val shown = Triple(maxTags, style, textColor)
+        if (view.getTag(R.id.chips_shown) == shown && view.childCount == maxTags.size) return
+        view.removeAllViews()
 
         maxTags.forEach { tag ->
             val chip = Chip(context)
@@ -134,6 +137,7 @@ object UIHelper {
             }
             view.addView(chip)
         }
+        view.setTag(R.id.chips_shown, shown)
     }
 
     fun Activity.requestRW() {

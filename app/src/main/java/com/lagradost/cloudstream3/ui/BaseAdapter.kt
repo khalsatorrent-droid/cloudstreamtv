@@ -1,6 +1,8 @@
 package com.lagradost.cloudstream3.ui
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -12,6 +14,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.RecyclerView.ViewHolder
 import androidx.viewbinding.ViewBinding
 import coil3.dispose
+import com.lagradost.cloudstream3.mvvm.safe
 import java.util.WeakHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -39,6 +42,35 @@ fun RecyclerView.setRecycledViewPool(pool: Pair<WeakHashMap<Context, RecyclerVie
         this.setRecycledViewPool(pool.first.getOrPut(ctx) {
             RecyclerView.RecycledViewPool().apply(pool.second)
         })
+    }
+}
+
+/**
+ * Makes spare views for the pool of this list while the app has nothing else to do, one at a time
+ * so that a button press never waits for more than one. Scrolling through a page for the first time
+ * otherwise makes them in the middle of the movement, a whole row of them in one frame.
+ */
+fun RecyclerView.prepareViews(
+    pool: Pair<WeakHashMap<Context, RecyclerView.RecycledViewPool>, RecyclerView.RecycledViewPool.() -> Unit>,
+    adapter: RecyclerView.Adapter<*>,
+    viewType: Int,
+    count: Int,
+) {
+    val target = synchronized(pool.first) {
+        pool.first.getOrPut(context) { RecyclerView.RecycledViewPool().apply(pool.second) }
+    }
+    val handler = Handler(Looper.getMainLooper())
+    var left = count - target.getRecycledViewCount(viewType)
+    if (left <= 0) return
+    Looper.myQueue().addIdleHandler {
+        if (left-- <= 0 || !isAttachedToWindow) return@addIdleHandler false
+        val made = safe {
+            target.putRecycledView(adapter.createViewHolder(this, viewType))
+            true
+        }
+        // The queue only reports being idle again after another message
+        handler.post { }
+        made == true
     }
 }
 

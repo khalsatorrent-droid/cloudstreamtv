@@ -5,7 +5,9 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.cardview.widget.CardView
 import androidx.preference.PreferenceManager
+import androidx.recyclerview.widget.RecyclerView
 import androidx.viewbinding.ViewBinding
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.SearchResponse
@@ -18,6 +20,7 @@ import com.lagradost.cloudstream3.ui.BaseAdapter
 import com.lagradost.cloudstream3.ui.BaseDiffCallback
 import com.lagradost.cloudstream3.ui.ViewHolderState
 import com.lagradost.cloudstream3.ui.newSharedPool
+import com.lagradost.cloudstream3.ui.prepareViews
 import com.lagradost.cloudstream3.ui.search.SEARCH_ACTION_LOAD
 import com.lagradost.cloudstream3.ui.search.SearchClickCallback
 import com.lagradost.cloudstream3.ui.search.SearchResultBuilder
@@ -26,6 +29,7 @@ import com.lagradost.cloudstream3.ui.settings.Globals.TV
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import com.lagradost.cloudstream3.utils.UIHelper.isBottomLayout
 import com.lagradost.cloudstream3.utils.UIHelper.toPx
+import java.lang.ref.WeakReference
 
 class HomeScrollViewHolderState(view: ViewBinding) : ViewHolderState<Boolean>(view) {
     // very shitty that we cant store the state when the view clears,
@@ -189,6 +193,8 @@ open class HomeChildItemAdapter(
             parent,
             false
         ) else HomeResultGridBinding.inflate(inflater, parent, false)
+        // A shadow behind every poster, drawn again in every frame, that can not be seen from a sofa
+        if (isLayout(TV)) binding.root.findViewById<CardView>(R.id.background_card)?.cardElevation = 0f
         return HomeScrollViewHolderState(binding)
     }
 
@@ -203,6 +209,20 @@ open class HomeChildItemAdapter(
             // LinearListLayout each row keeps a screen more. With only 20 spare views, moving
             // between rows inflated new posters on every press
             newSharedPool { setMaxRecycledViews(CONTENT, 48) }
+
+        /** Posters of about three rows, see [prepareViews] */
+        private const val SPARE_POSTERS = 36
+
+        fun prepareRows(rows: RecyclerView, adapter: ParentItemAdapter) {
+            if (!isLayout(TV) || preparedFor.get() === rows.context) return
+            preparedFor = WeakReference(rows.context)
+            rows.prepareViews(ParentItemAdapter.sharedPool, adapter, CONTENT, 3)
+            rows.prepareViews(
+                sharedPool, HomeChildItemAdapter(id = 0, clickCallback = {}), CONTENT, SPARE_POSTERS
+            )
+        }
+
+        private var preparedFor = WeakReference<Context>(null)
 
         var minPosterSize: Int = 0
         var maxPosterSize: Int = 0

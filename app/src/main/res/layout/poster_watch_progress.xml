@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The play button with the ring around it. Only posters in "Continue watching" show it, and making
+     it is about as slow as the rest of a poster, so it is a ViewStub in their layouts -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/watch_progress_container"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content">
+
+    <com.google.android.material.imageview.ShapeableImageView
+        android:id="@+id/search_item_download_play"
+        style="@style/HomePlayUnderlayProgress" />
+
+    <com.google.android.material.progressindicator.CircularProgressIndicator
+        android:id="@+id/watchProgress"
+        style="@style/HomeCircularProgress"
+        tools:progress="50" />
+
+</FrameLayout>

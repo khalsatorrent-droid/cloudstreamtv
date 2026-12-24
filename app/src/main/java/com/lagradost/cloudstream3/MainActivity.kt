@@ -449,7 +449,6 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         fun centerView(view: View?) {
             if (view == null) return
             try {
-                Log.v(TAG, "centerView: $view")
                 val r = Rect(0, 0, 0, 0)
                 view.getDrawingRect(r)
                 val x = r.centerX()
@@ -894,8 +893,11 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     var isLocalList: Boolean = false
     override fun onCreateView(name: String, context: Context, attrs: AttributeSet): View? {
 
-        viewModel = ViewModelProvider(this)[ResultViewModel2::class.java]
-        syncViewModel = ViewModelProvider(this)[SyncViewModel::class.java]
+        // This is called for every single view of every layout
+        if (!::viewModel.isInitialized || !::syncViewModel.isInitialized) {
+            viewModel = ViewModelProvider(this)[ResultViewModel2::class.java]
+            syncViewModel = ViewModelProvider(this)[SyncViewModel::class.java]
+        }
 
         return super.onCreateView(name, context, attrs)
     }
@@ -1727,6 +1729,8 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         navController.addOnDestinationChangedListener { _: NavController, navDestination: NavDestination, bundle: Bundle? ->
             // Intercept search and add a query
             updateNavBar(navDestination)
+            // What posters show can be changed in the settings, which only counted after a restart
+            SearchResultBuilder.updateCache(this)
             if (navDestination.matchDestination(R.id.navigation_search) && !nextSearchQuery.isNullOrBlank()) {
                 bundle?.apply {
                     this.putString(SearchFragment.SEARCH_QUERY, nextSearchQuery)

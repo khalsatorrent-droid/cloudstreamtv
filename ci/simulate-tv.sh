@@ -76,6 +76,10 @@ run() { # version, name, share, extra arguments
 adb shell getprop ro.build.version.release; adb shell cat /proc/meminfo | head -n 2
 adb shell settings put global package_verifier_enable 0
 adb logcat -G 16M
+# Same layout as a 1080p TV, with a quarter of the pixels. The machine has no graphics chip, and
+# drawing them all by itself took longer than anything the app does
+adb shell wm size 960x540
+adb shell wm density 160
 SLOW=6000
 slow_down $SLOW
 full_speed

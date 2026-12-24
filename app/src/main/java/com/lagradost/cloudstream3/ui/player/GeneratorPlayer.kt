@@ -311,6 +311,24 @@ class GeneratorPlayer : FullScreenPlayer() {
             .setChannelNameResourceId(R.string.player_notification_channel_name)
             .setChannelDescriptionResourceId(R.string.player_notification_channel_description)
             .setMediaDescriptionAdapter(object : MediaDescriptionAdapter {
+                private val contentIntent by lazy {
+                    // Open the app without creating a new task to resume playback seamlessly
+                    PendingIntentCompat.getActivity(
+                        context,
+                        0,
+                        Intent(context, MainActivity::class.java),
+                        0,
+                        false
+                    )
+                }
+
+                /** The picture of [iconFor], kept because every pause and seek asks for it again */
+                @Volatile
+                private var icon: Bitmap? = null
+
+                @Volatile
+                private var iconFor: Any? = null
+
                 override fun getCurrentContentTitle(player: Player): CharSequence {
                     return when (val meta = currentMeta) {
                         is ResultEpisode -> {
@@ -325,16 +343,8 @@ class GeneratorPlayer : FullScreenPlayer() {
                     } ?: "Unknown"
                 }
 
-                override fun createCurrentContentIntent(player: Player): PendingIntent? {
-                    // Open the app without creating a new task to resume playback seamlessly
-                    return PendingIntentCompat.getActivity(
-                        context,
-                        0,
-                        Intent(context, MainActivity::class.java),
-                        0,
-                        false
-                    )
-                }
+                override fun createCurrentContentIntent(player: Player): PendingIntent? =
+                    contentIntent
 
                 override fun getCurrentContentText(player: Player): CharSequence? {
                     return when (val meta = currentMeta) {
@@ -358,8 +368,22 @@ class GeneratorPlayer : FullScreenPlayer() {
                     player: Player,
                     callback: PlayerNotificationManager.BitmapCallback
                 ): Bitmap? {
+                    // A TV has no place where the picture would be seen. Sending it to the system
+                    // held up the app with every pause, seek and wait for data
+                    if (isLayout(TV or EMULATOR)) return null
+
+                    val meta = currentMeta
+                    if (meta != null && iconFor == meta) return icon
+                    iconFor = meta
+                    icon = null
+                    fun onIcon(bitmap: Bitmap) {
+                        if (iconFor != meta) return
+                        icon = bitmap
+                        callback.onBitmap(bitmap)
+                    }
+
                     ioSafe {
-                        val url = when (val meta = currentMeta) {
+                        val url = when (meta) {
                             is ResultEpisode -> {
                                 meta.poster
                             }
@@ -370,7 +394,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                         if (url != null) {
                             val urlBitmap = context.getImageBitmapFromUrl(url)
                             if (urlBitmap != null) {
-                                callback.onBitmap(urlBitmap)
+                                onIcon(urlBitmap)
                                 return@ioSafe
                             }
                         }
@@ -379,7 +403,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                         repeat(10) {
                             val preview = this@GeneratorPlayer.player.getPreview(0.5f)
                             if (preview != null) {
-                                callback.onBitmap(preview)
+                                onIcon(preview)
                                 return@ioSafe
                             }
                             delay(1000L)

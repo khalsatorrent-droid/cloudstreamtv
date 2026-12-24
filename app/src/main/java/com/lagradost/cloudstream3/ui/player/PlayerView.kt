@@ -457,6 +457,7 @@ class PlayerView @JvmOverloads constructor(
                     settingsManager.getInt(context.getString(R.string.video_buffer_size_key), 0) * 1024L * 1024L
                 cs3.simpleCacheSize =
                     settingsManager.getInt(context.getString(R.string.video_buffer_disk_key), 0) * 1024L * 1024L
+                CS3IPlayer.prepareEngine(context.applicationContext, cs3.simpleCacheSize)
                 cs3.videoBufferMs =
                     settingsManager.getInt(context.getString(R.string.video_buffer_length_key), 0) * 1000L
             } catch (e: Exception) {
