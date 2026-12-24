@@ -54,6 +54,9 @@ class ParallelHttpDataSource private constructor(
         private const val MAX_ATTEMPTS = 3
         private const val RETRY_DELAY_MS = 250L
 
+        /** A connection that hangs longer than this keeps its buffer, seeking does not wait for it */
+        private const val STOP_WAIT_MS = 300L
+
         /**
          * If the server can send a part of a file. One that can not answers every Range request
          * with the whole file from the start (200), and each piece would then be downloaded
@@ -199,7 +202,6 @@ class ParallelHttpDataSource private constructor(
         @Volatile
         private var stopped = false
         private var failure: IOException? = null
-        private val active = java.util.Collections.synchronizedSet(HashSet<HttpDataSource>())
         private val pool = ThreadPoolExecutor(
             connections, connections, 10, TimeUnit.SECONDS, LinkedBlockingQueue()
         ) { r -> Thread(r, "ParallelHttp").apply { isDaemon = true } }
@@ -240,9 +242,7 @@ class ParallelHttpDataSource private constructor(
             } catch (e: IOException) {
                 fail(e)
             } catch (t: Throwable) {
-                // stop() closes the connections from another thread, and one that is being used
-                // at that moment fails with more than IOException. Uncaught in this thread it
-                // would take the whole app down
+                // Uncaught in this thread it would take the whole app down
                 fail(IOException(t))
             }
         }
@@ -261,7 +261,6 @@ class ParallelHttpDataSource private constructor(
             while (true) {
                 if (stopped) throw InterruptedIOException()
                 val source = newUpstream()
-                active.add(source)
                 try {
                     source.open(spec.buildUpon().setPosition(from).setLength(size.toLong()).build())
                     if (responseHeaders == null) {
@@ -270,6 +269,7 @@ class ParallelHttpDataSource private constructor(
                     }
                     var got = 0
                     while (got < size) {
+                        if (stopped) throw InterruptedIOException()
                         val read = source.read(buffer, got, size - got)
                         if (read == C.RESULT_END_OF_INPUT) break
                         got += read
@@ -281,7 +281,6 @@ class ParallelHttpDataSource private constructor(
                     Log.w(TAG, "Piece $index failed ($e), retrying")
                     Thread.sleep(RETRY_DELAY_MS * attempt)
                 } finally {
-                    active.remove(source)
                     try {
                         source.close()
                     } catch (_: IOException) {
@@ -329,18 +328,13 @@ class ParallelHttpDataSource private constructor(
         fun stop() {
             stopped = true
             pool.shutdownNow()
-            // Unblock connections that are waiting for data
-            // The connections remove themselves from this set while it is read
-            synchronized(active) { ArrayList(active) }.forEach {
-                try {
-                    it.close()
-                } catch (_: Throwable) {
-                }
-            }
+            // Every worker closes its own connection, at the next piece of data or at the interrupt.
+            // Closing it from here, while the worker reads from it, breaks the memory that all
+            // connections of the app share: any other one then fails, also the next open of the film
             synchronized(lock) { lock.notifyAll() }
             // The buffers can be used again once no connection writes into them any more
             val finished = try {
-                pool.awaitTermination(2, TimeUnit.SECONDS)
+                pool.awaitTermination(STOP_WAIT_MS, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
                 false

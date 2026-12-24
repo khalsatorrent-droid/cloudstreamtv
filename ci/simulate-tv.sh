@@ -76,7 +76,13 @@ for version in old new; do
   [ -d sim/$version ] || continue
   echo "=========== $version"
   adb uninstall $APP > /dev/null 2>&1; adb uninstall $TEST > /dev/null 2>&1
-  for apk in sim/$version/*.apk; do adb install -g -t "$apk" || adb install -t "$apk"; done
+  for apk in sim/$version/*.apk; do
+    adb install --no-incremental -g -t "$apk" || adb install -t "$apk"
+  done
+  # The app asks for it when it starts, and the question covers it
+  for permission in READ_EXTERNAL_STORAGE WRITE_EXTERNAL_STORAGE; do
+    adb shell pm grant $APP android.permission.$permission
+  done
   # Fire OS compiles apps when they are installed
   adb shell cmd package compile -m speed -f $APP
   if [ "$version" = new ]; then
