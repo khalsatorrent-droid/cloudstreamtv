@@ -47,12 +47,13 @@ jobs:
 
     - name: Make the test video
       run: |
-        # The package server hangs now and then
-        for try in 1 2 3 4; do
-          command -v ffmpeg > /dev/null && break
-          sudo timeout -k 5 60 apt-get update -qq -o Acquire::http::Timeout=15
-          sudo timeout -k 5 120 apt-get install -y -qq -o Acquire::http::Timeout=15 ffmpeg > /dev/null
-        done
+        # The package server of Ubuntu hangs now and then
+        python3 -m pip install --quiet --break-system-packages imageio-ffmpeg ||
+          python3 -m pip install --quiet imageio-ffmpeg
+        mkdir -p ~/.local/bin
+        ln -sf "$(python3 -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" ~/.local/bin/ffmpeg
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        export PATH="$HOME/.local/bin:$PATH"
         mkdir -p app/src/androidTest/assets
         ffmpeg -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=24 -f lavfi -i sine=frequency=440 \
           -t 90 -c:v libx264 -preset veryfast -b:v 3M -pix_fmt yuv420p -c:a aac -movflags +faststart \
