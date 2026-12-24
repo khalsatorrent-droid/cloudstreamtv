@@ -42,6 +42,10 @@ set_speed() {
 run() { # version, name, share, extra arguments
   local version=$1 name=$2 share=$3; shift 3
   adb shell am force-stop $APP; adb shell pm clear $APP > /dev/null
+  # The app asks for it when it starts, and the question covers it. "clear" takes it away again
+  for permission in READ_EXTERNAL_STORAGE WRITE_EXTERNAL_STORAGE; do
+    adb shell pm grant $APP android.permission.$permission
+  done
   adb logcat -c; set_speed "$share"
   timeout 900 adb shell am instrument -w "$@" $RUNNER | tee "sim/$version-$name-instrument.txt" | tail -n 25
   local ok=0
@@ -67,6 +71,7 @@ run() { # version, name, share, extra arguments
 
 adb shell getprop ro.build.version.release; adb shell cat /proc/meminfo | head -n 2
 adb shell settings put global package_verifier_enable 0
+adb logcat -G 16M
 SLOW=6000
 slow_down $SLOW
 full_speed
@@ -79,17 +84,13 @@ for version in old new; do
   for apk in sim/$version/*.apk; do
     adb install --no-incremental -g -t "$apk" || adb install -t "$apk"
   done
-  # The app asks for it when it starts, and the question covers it
-  for permission in READ_EXTERNAL_STORAGE WRITE_EXTERNAL_STORAGE; do
-    adb shell pm grant $APP android.permission.$permission
-  done
   # Fire OS compiles apps when they are installed
   adb shell cmd package compile -m speed -f $APP
   if [ "$version" = new ]; then
     run new components 2000 -e class $SIM.ComponentSimulationTest
   fi
   # First at full speed, to see that everything works
-  run $version check 1000 -e class $SIM.TvSimulationTest || continue
+  run $version check 1000 -e class $SIM.TvSimulationTest
   run $version smooth1 $SLOW -e class $SIM.TvSimulationTest
   run $version smooth2 $SLOW -e class $SIM.TvSimulationTest
   run $version profile $SLOW -e class $SIM.TvSimulationTest -e profile true

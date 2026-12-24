@@ -3,8 +3,10 @@ package com.lagradost.cloudstream3.simulation
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Base64
 import android.view.KeyEvent
 import android.view.View
 import androidx.navigation.fragment.NavHostFragment
@@ -28,6 +30,7 @@ import org.junit.FixMethodOrder
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.runners.MethodSorters
+import java.io.ByteArrayOutputStream
 
 /**
  * Uses the app like somebody with a remote does, on the TV layout, and measures how smooth it is.
@@ -67,6 +70,36 @@ class TvSimulationTest {
             .findFragmentById(R.id.nav_host_fragment) as NavHostFragment
 
     private fun <T : View> find(id: Int): T? = activity?.findViewById(id)
+
+    /** The screen as text in the log, the only thing that can be read from outside while testing */
+    private fun picture(name: String) {
+        val shot = instrumentation.uiAutomation.takeScreenshot() ?: return
+        val small = Bitmap.createScaledBitmap(shot, 640, 640 * shot.height / shot.width, true)
+        val bytes = ByteArrayOutputStream().also { small.compress(Bitmap.CompressFormat.JPEG, 55, it) }.toByteArray()
+        Base64.encodeToString(bytes, Base64.NO_WRAP).chunked(3000).forEachIndexed { i, part ->
+            log("PICTURE ${name.replace(' ', '_')} $i $part")
+        }
+    }
+
+    private val failures = ArrayList<String>()
+
+    /** One failure should not hide what comes after it */
+    private fun step(name: String, block: () -> Unit) {
+        try {
+            block()
+            if (!profile) picture(name)
+        } catch (t: Throwable) {
+            failures.add("$name: $t")
+            log("FAILED $name: $t")
+            t.stackTrace.filter { it.className.contains("TvSimulationTest") }.take(4).forEach { log("FAILED   at $it") }
+            log("FAILED   focus ${onMain { activity?.currentFocus }}")
+            picture("failed $name")
+            runCatching {
+                onMain { navHost.navController.popBackStack(R.id.navigation_home, false) }
+                SystemClock.sleep(2000)
+            }
+        }
+    }
 
     /** A fixed amount of work, to compare the speed of the machine with a real stick */
     private fun cpuScore(): Long {
@@ -117,16 +150,19 @@ class TvSimulationTest {
         meter.measure("home settles") { SystemClock.sleep(5000) }
 
         // ---- Home
-        meter.measure("home down") { press(KeyEvent.KEYCODE_DPAD_DOWN, 24, 170) }
-        meter.measure("home right") { press(KeyEvent.KEYCODE_DPAD_RIGHT, 45, 90) }
-        meter.measure("home left") { press(KeyEvent.KEYCODE_DPAD_LEFT, 20, 90) }
-        meter.measure("home up") { press(KeyEvent.KEYCODE_DPAD_UP, 18, 120) }
-        meter.measure("home down again") { press(KeyEvent.KEYCODE_DPAD_DOWN, 16, 120) }
-
-        // ---- Details
         fun destination() = navHost.navController.currentDestination?.id
         val home = onMain { destination() }
-        repeat(3) { round ->
+        picture("home")
+        step("home") {
+            meter.measure("home down") { press(KeyEvent.KEYCODE_DPAD_DOWN, 24, 170) }
+            meter.measure("home right") { press(KeyEvent.KEYCODE_DPAD_RIGHT, 45, 90) }
+            meter.measure("home left") { press(KeyEvent.KEYCODE_DPAD_LEFT, 20, 90) }
+            meter.measure("home up") { press(KeyEvent.KEYCODE_DPAD_UP, 18, 120) }
+            meter.measure("home down again") { press(KeyEvent.KEYCODE_DPAD_DOWN, 16, 120) }
+        }
+
+        // ---- Details
+        for (round in 0 until 3) step("details ${round + 1}") {
             meter.measure("open details ${round + 1}") {
                 press(KeyEvent.KEYCODE_DPAD_CENTER)
                 waitFor("the details page") {
@@ -134,6 +170,7 @@ class TvSimulationTest {
                 }
                 SystemClock.sleep(1500)
             }
+            if (!profile) picture("details open")
             if (round == 0) {
                 meter.measure("details keys") {
                     press(KeyEvent.KEYCODE_DPAD_DOWN, 4, 250)
@@ -153,58 +190,64 @@ class TvSimulationTest {
         }
 
         // ---- Search in all extensions
-        meter.measure("search") {
-            onMain {
-                navHost.navController.navigate(
-                    R.id.navigation_search,
-                    Bundle().apply { putString(SearchFragment.SEARCH_QUERY, "film") })
+        step("search") {
+            meter.measure("search") {
+                onMain {
+                    navHost.navController.navigate(
+                        R.id.navigation_search,
+                        Bundle().apply { putString(SearchFragment.SEARCH_QUERY, "film") })
+                }
+                SystemClock.sleep(3500)
             }
-            SystemClock.sleep(3500)
-        }
-        meter.measure("search keys") {
-            press(KeyEvent.KEYCODE_DPAD_DOWN, 8, 200)
-            press(KeyEvent.KEYCODE_DPAD_RIGHT, 30, 90)
+            meter.measure("search keys") {
+                press(KeyEvent.KEYCODE_DPAD_DOWN, 8, 200)
+                press(KeyEvent.KEYCODE_DPAD_RIGHT, 30, 90)
+            }
         }
         onMain { navHost.navController.navigate(R.id.navigation_home) }
         SystemClock.sleep(1500)
 
         // ---- Player
-        val card = SimProvider(server.url).let { "${providers[0].mainUrl}/title/7" }
-        onMain {
-            (activity as MainActivity).loadResultForTest(card)
-        }
-        waitFor("the details page") {
-            (find<RecyclerView>(R.id.result_episodes)?.adapter?.itemCount ?: 0) > 5
-        }
-        SystemClock.sleep(1500)
-        fun player() = navHost.childFragmentManager.fragments.firstNotNullOfOrNull { it as? GeneratorPlayer }?.player
-        meter.measure("open player") {
-            press(KeyEvent.KEYCODE_DPAD_CENTER)
-            val took = waitFor("the video to play") { (player()?.getPosition() ?: 0) > 500 }
-            log("RESULT player | playing after $took ms")
-        }
-        meter.measure("playing") { SystemClock.sleep(5000) }
-        meter.measure("player controls") {
-            press(KeyEvent.KEYCODE_DPAD_CENTER, 1, 600)
-            press(KeyEvent.KEYCODE_DPAD_RIGHT, 5, 200)
-            press(KeyEvent.KEYCODE_DPAD_DOWN, 1, 300)
-            press(KeyEvent.KEYCODE_DPAD_RIGHT, 5, 200)
-        }
-        val position = onMain { player()?.getPosition() }
-        assertNotNull(position)
-        assertTrue(position!! > 500)
-        log("RESULT player | position $position, server requests ${server.requests.get()}, sent ${server.bytesSent.get() / 1024} KB")
-
-        meter.measure("leave player") {
-            repeat(6) {
-                if (onMain { player() } != null) press(KeyEvent.KEYCODE_BACK, 1, 700)
+        step("player") {
+            val card = SimProvider(server.url).let { "${providers[0].mainUrl}/title/7" }
+            onMain {
+                (activity as MainActivity).loadResultForTest(card)
             }
+            waitFor("the details page") {
+                (find<RecyclerView>(R.id.result_episodes)?.adapter?.itemCount ?: 0) > 5
+            }
+            SystemClock.sleep(1500)
+            fun player() = navHost.childFragmentManager.fragments.firstNotNullOfOrNull { it as? GeneratorPlayer }?.player
+            meter.measure("open player") {
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                val took = waitFor("the video to play") { (player()?.getPosition() ?: 0) > 500 }
+                log("RESULT player | playing after $took ms")
+            }
+            meter.measure("playing") { SystemClock.sleep(5000) }
+            meter.measure("player controls") {
+                press(KeyEvent.KEYCODE_DPAD_CENTER, 1, 600)
+                press(KeyEvent.KEYCODE_DPAD_RIGHT, 5, 200)
+                press(KeyEvent.KEYCODE_DPAD_DOWN, 1, 300)
+                press(KeyEvent.KEYCODE_DPAD_RIGHT, 5, 200)
+            }
+            val position = onMain { player()?.getPosition() }
+            assertNotNull(position)
+            assertTrue(position!! > 500)
+            log("RESULT player | position $position, server requests ${server.requests.get()}, sent ${server.bytesSent.get() / 1024} KB")
+
+            if (!profile) picture("playing")
+            meter.measure("leave player") {
+                repeat(6) {
+                    if (onMain { player() } != null) press(KeyEvent.KEYCODE_BACK, 1, 700)
+                }
+            }
+            assertTrue("The player is still open", onMain { player() } == null)
         }
-        assertTrue("The player is still open", onMain { player() } == null)
         val runtime = Runtime.getRuntime()
         log("RESULT memory | heap ${(runtime.totalMemory() - runtime.freeMemory()) / 1048576} MB, native ${android.os.Debug.getNativeHeapAllocatedSize() / 1048576} MB")
         log("DONE")
         server.close()
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 
     private fun MainActivity.loadResultForTest(url: String) {

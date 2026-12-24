@@ -34,7 +34,7 @@ class SmoothnessMeter(private val activity: Activity, private val profile: Boole
         val sampler = if (profile) Sampler().apply { start() } else null
         val gcBefore = Debug.getRuntimeStat("art.gc.gc-count").toLongOrNull() ?: 0
         val start = SystemClock.elapsedRealtime()
-        block()
+        val failure = runCatching(block).exceptionOrNull()
         val took = SystemClock.elapsedRealtime() - start
         val gc = (Debug.getRuntimeStat("art.gc.gc-count").toLongOrNull() ?: 0) - gcBefore
         sampler?.finish(name)
@@ -44,6 +44,7 @@ class SmoothnessMeter(private val activity: Activity, private val profile: Boole
             runCatching { activity.window.removeOnFrameMetricsAvailableListener(listener) }
         }
         val sorted = synchronized(frames) { frames.sorted() }
+        failure?.let { throw it }
         if (sorted.isEmpty()) return log("RESULT $name | no frames")
         fun at(p: Double) = sorted[((sorted.size - 1) * p).toInt()]
         log(
