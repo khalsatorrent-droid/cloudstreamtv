@@ -69,6 +69,15 @@ jobs:
         mkdir -p sim/old && find app/build/outputs/apk -name '*.apk' -exec cp {} sim/old/ \; && ls -la sim/old
         git checkout --force "$GITHUB_SHA"
 
+    - name: Prepare the test APKs
+      run: |
+        TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+        for apk in sim/*/*androidTest*.apk; do
+          python3 ci/drop-desugar-dex.py "$apk" /tmp/test.apk
+          "$TOOLS/zipalign" -f -p 4 /tmp/test.apk "$apk"
+          "$TOOLS/apksigner" sign --ks ~/.android/debug.keystore --ks-pass pass:android "$apk"
+        done
+
     - name: Enable KVM
       run: |
         echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

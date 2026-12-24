@@ -15,19 +15,16 @@ slow_down() {
   echo "+cpu" | sudo tee /sys/fs/cgroup/cgroup.subtree_control > /dev/null
   sudo mkdir -p $cg && echo "$pid" | sudo tee $cg/cgroup.procs > /dev/null
   for task in /proc/"$pid"/task/*; do
-    local name; name=$(cat "$task/comm")
-    case "$name" in
-      *CPU*|*cpu*|*KVM*)
-        sudo mkdir -p $cg/core$n
-        echo threaded | sudo tee $cg/core$n/cgroup.type > /dev/null
-        echo "+cpu" | sudo tee $cg/cgroup.subtree_control > /dev/null
-        echo "1000 $share_ms" | sudo tee $cg/core$n/cpu.max > /dev/null
-        basename "$task" | sudo tee $cg/core$n/cgroup.threads > /dev/null && echo "slowed $name"
-        n=$((n + 1)) ;;
-    esac
+    # Only the threads that run virtual cores have spent time in the guest
+    local guest; guest=$(sed 's/.*) //' "$task/stat" | cut -d ' ' -f 41)
+    [ "${guest:-0}" -gt 0 ] || continue
+    sudo mkdir -p $cg/core$n
+    echo threaded | sudo tee $cg/core$n/cgroup.type > /dev/null
+    echo "+cpu" | sudo tee $cg/cgroup.subtree_control > /dev/null
+    echo "1000 $share_ms" | sudo tee $cg/core$n/cpu.max > /dev/null
+    basename "$task" | sudo tee $cg/core$n/cgroup.threads > /dev/null && n=$((n + 1))
   done
   echo "$n virtual cores slowed down"
-  [ "$n" -gt 0 ] || { echo "Threads of the emulator:"; cat /proc/"$pid"/task/*/comm | sort | uniq -c; }
 }
 
 full_speed() {
@@ -50,11 +47,15 @@ run() { # version, name, share, extra arguments
   grep -q "^OK" "sim/$version-$name-instrument.txt" || {
     FAILED=1; echo "!!! $version $name failed"
     adb exec-out screencap -p > "sim/$version-$name.png"
+    # Small enough to look at from the log alone
+    convert "sim/$version-$name.png" -resize 640 -quality 60 /tmp/shot.jpg 2>/dev/null &&
+      { echo "SCREENSHOT-BEGIN $version-$name"; base64 -w 0 /tmp/shot.jpg; echo; echo "SCREENSHOT-END"; }
     adb logcat -d > "sim/$version-$name-full.txt"
   }
   full_speed
   adb logcat -d -s SIM AndroidRuntime > "sim/$version-$name.txt"
-  grep -h 'RESULT\|CPU' "sim/$version-$name.txt" | sed 's/.*SIM *: //'
+  grep -h 'SIM *:' "sim/$version-$name.txt" | sed 's/.*SIM *: //'
+  grep -h 'E AndroidRuntime' "sim/$version-$name.txt" | cut -c 32- | head -n 40
 }
 
 adb shell getprop ro.build.version.release; adb shell cat /proc/meminfo | head -n 2

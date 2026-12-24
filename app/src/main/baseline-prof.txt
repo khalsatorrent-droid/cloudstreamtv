@@ -1,75 +1,18 @@
-# Hand written baseline profile for the Firestick build. It lists the screens that are
-# opened on every launch, so they are compiled when the app is installed instead of being
-# interpreted on a slow CPU. Rules are Hot, Startup, Post startup methods plus their classes.
-# Regenerate with a Macrobenchmark if the start up path changes a lot.
-
-# App start
-HSPLcom/lagradost/cloudstream3/CloudStreamApp;->**(**)**
+# Compiled ahead of time instead of on first use. Without this the first scrolls and the first
+# video after an update run interpreted, which a TV stick is far too slow for.
+# The libraries (RecyclerView, media3, Compose...) bring rules of their own.
 HSPLcom/lagradost/cloudstream3/MainActivity;->**(**)**
-HSPLcom/lagradost/cloudstream3/MainActivity$*;->**(**)**
-Lcom/lagradost/cloudstream3/CloudStreamApp;
-Lcom/lagradost/cloudstream3/MainActivity;
-Lcom/lagradost/cloudstream3/MainActivity$*;
-
-# Home, search and the title page, the screens that scroll
-HSPLcom/lagradost/cloudstream3/ui/home/**;->**(**)**
-HSPLcom/lagradost/cloudstream3/ui/search/**;->**(**)**
-HSPLcom/lagradost/cloudstream3/ui/result/**;->**(**)**
-HSPLcom/lagradost/cloudstream3/ui/BaseAdapter**;->**(**)**
-Lcom/lagradost/cloudstream3/ui/home/**;
-Lcom/lagradost/cloudstream3/ui/search/**;
-Lcom/lagradost/cloudstream3/ui/result/**;
-Lcom/lagradost/cloudstream3/ui/BaseAdapter**;
-
-# Player start, so the first frame does not wait for the interpreter
-HSPLcom/lagradost/cloudstream3/ui/player/**;->**(**)**
-Lcom/lagradost/cloudstream3/ui/player/**;
-
-# Image loading, used by every poster
-HSPLcom/lagradost/cloudstream3/utils/ImageModuleCoil**;->**(**)**
-Lcom/lagradost/cloudstream3/utils/ImageModuleCoil**;
-
-# Launcher activity and account picker, the very first screen on every start
-HSPLcom/lagradost/cloudstream3/ui/account/**;->**(**)**
-Lcom/lagradost/cloudstream3/ui/account/**;
 HSPLcom/lagradost/cloudstream3/CommonActivity;->**(**)**
-Lcom/lagradost/cloudstream3/CommonActivity;
-HSPLcom/lagradost/cloudstream3/ui/settings/Globals;->**(**)**
-Lcom/lagradost/cloudstream3/ui/settings/Globals;
-
-# Helpers every screen goes through (settings store, focus, image and json helpers)
+HSPLcom/lagradost/cloudstream3/CloudStreamApp;->**(**)**
+HSPLcom/lagradost/cloudstream3/ui/*;->**(**)**
+HSPLcom/lagradost/cloudstream3/ui/home/**;->**(**)**
+HSPLcom/lagradost/cloudstream3/ui/result/**;->**(**)**
+HSPLcom/lagradost/cloudstream3/ui/search/**;->**(**)**
+HSPLcom/lagradost/cloudstream3/ui/player/**;->**(**)**
+HSPLcom/lagradost/cloudstream3/ui/library/**;->**(**)**
 HSPLcom/lagradost/cloudstream3/utils/**;->**(**)**
+HSPLcom/lagradost/cloudstream3/databinding/**;->**(**)**
+HSPLcom/lagradost/cloudstream3/plugins/**;->**(**)**
+Lcom/lagradost/cloudstream3/ui/**;
 Lcom/lagradost/cloudstream3/utils/**;
-
-# Network and json parsing of extension responses, which runs while the home rows load
-HSPLcom/lagradost/nicehttp/**;->**(**)**
-Lcom/lagradost/nicehttp/**;
-HSPLcom/fasterxml/jackson/databind/**;->**(**)**
-Lcom/fasterxml/jackson/databind/**;
-HSPLcom/fasterxml/jackson/core/**;->**(**)**
-Lcom/fasterxml/jackson/core/**;
-HSPLcom/fasterxml/jackson/module/kotlin/**;->**(**)**
-Lcom/fasterxml/jackson/module/kotlin/**;
-
-# Settings screens that open over the player (subtitle style, player settings) are Compose
-# screens. Interpreted, every D-pad step on them stuttered on a Fire TV stick
-HSPLcom/lagradost/cloudstream3/ui/subtitles/**;->**(**)**
-Lcom/lagradost/cloudstream3/ui/subtitles/**;
-HSPLcom/lagradost/cloudstream3/ui/settings/**;->**(**)**
-Lcom/lagradost/cloudstream3/ui/settings/**;
-HSPLcom/lagradost/cloudstream4/**;->**(**)**
-Lcom/lagradost/cloudstream4/**;
-HSPLcom/mihon/**;->**(**)**
-Lcom/mihon/**;
-
-# Playback: the media3 player, its http source and the ffmpeg audio renderer
-HSPLandroidx/media3/exoplayer/**;->**(**)**
-Landroidx/media3/exoplayer/**;
-HSPLandroidx/media3/extractor/mkv/**;->**(**)**
-Landroidx/media3/extractor/mkv/**;
-HSPLandroidx/media3/datasource/**;->**(**)**
-Landroidx/media3/datasource/**;
-HSPLandroidx/media3/ui/**;->**(**)**
-Landroidx/media3/ui/**;
-HSPLio/github/anilbeesetti/nextlib/**;->**(**)**
-Lio/github/anilbeesetti/nextlib/**;
+Lcom/lagradost/cloudstream3/databinding/**;
