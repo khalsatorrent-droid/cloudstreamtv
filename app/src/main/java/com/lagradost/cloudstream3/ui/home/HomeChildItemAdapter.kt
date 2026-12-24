@@ -73,11 +73,6 @@ class ResumeItemAdapter(
         return HomeScrollViewHolderState(binding)
     }
 
-    override fun onClearView(holder: ViewHolderState<Boolean>) {
-        // Clear the image, idk if this saves ram or not, but I guess?
-        clearImage(holder.view.root.findViewById(R.id.imageView))
-    }
-
     override fun onBindFooter(holder: ViewHolderState<Boolean>) {
         this.applyBinding(holder, false)
         when (val binding = holder.view) {
@@ -245,6 +240,12 @@ open class HomeChildItemAdapter(
 
             layout.layoutParams = params
         }
+    }
+
+    override fun onClearView(holder: ViewHolderState<Boolean>) {
+        clearImage(holder.view.root.findViewById(R.id.imageView))
+        // Saved by now. Left on, whatever this view shows next would take the focus later
+        (holder as? HomeScrollViewHolderState)?.wasFocused = false
     }
 
     protected fun applyBinding(holder: ViewHolderState<Boolean>, isFirstItem: Boolean) {

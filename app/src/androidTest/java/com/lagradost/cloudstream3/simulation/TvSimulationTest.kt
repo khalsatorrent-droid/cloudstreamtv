@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.util.Base64
 import android.view.KeyEvent
 import android.view.View
+import android.widget.TextView
 import androidx.lifecycle.ViewModelProvider
 import androidx.navigation.fragment.NavHostFragment
 import androidx.preference.PreferenceManager
@@ -198,7 +199,10 @@ class TvSimulationTest {
         // ---- Details
         // The first tile of a row is "See all"
         press(KeyEvent.KEYCODE_DPAD_RIGHT, 1, 500)
+        /** The title of the poster that the remote is on */
+        fun chosen() = onMain { activity?.currentFocus?.findViewById<TextView>(R.id.imageText)?.text?.toString() }
         for (round in 0 until 3) step("details ${round + 1}") {
+            val before = chosen()
             meter.measure("open details ${round + 1}") {
                 press(KeyEvent.KEYCODE_DPAD_CENTER)
                 waitFor("the details page") {
@@ -222,6 +226,7 @@ class TvSimulationTest {
                 waitFor("home") { destination() == home }
                 SystemClock.sleep(700)
             }
+            log("RESULT focus ${round + 1} | before $before, after ${chosen()}")
             press(KeyEvent.KEYCODE_DPAD_RIGHT, 1, 300)
         }
 

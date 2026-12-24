@@ -53,9 +53,11 @@ import com.lagradost.cloudstream3.mvvm.observeNullable
 import com.lagradost.cloudstream3.plugins.Plugin
 import com.lagradost.cloudstream3.ui.APIRepository.Companion.noneApi
 import com.lagradost.cloudstream3.ui.APIRepository.Companion.randomApi
+import com.lagradost.cloudstream3.ui.BaseAdapter
 import com.lagradost.cloudstream3.ui.BaseFragment
 import com.lagradost.cloudstream3.ui.account.AccountHelper.showAccountSelectLinear
 import com.lagradost.cloudstream3.ui.account.AccountViewModel
+import com.lagradost.cloudstream3.ui.recycleViews
 import com.lagradost.cloudstream3.ui.search.SEARCH_ACTION_LOAD
 import com.lagradost.cloudstream3.ui.search.SEARCH_ACTION_PLAY_FILE
 import com.lagradost.cloudstream3.ui.search.SearchAdapter
@@ -690,6 +692,13 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
     override fun onDestroyView() {
         (activity as? ComponentActivity)?.detachBackPressedCallback("HomeFragment_BackPress")
         bottomSheetDialog?.ownHide()
+        // Coming back made every row and poster again, which is the longest hang on a TV stick
+        if (isLayout(TV)) binding?.homeMasterRecycler?.apply {
+            recycleViews()
+            // Not the preview on top, it belongs to this fragment
+            recycledViewPool.setMaxRecycledViews(BaseAdapter.HEADER, 0)
+            recycledViewPool.setMaxRecycledViews(BaseAdapter.HEADER, 5)
+        }
         super.onDestroyView()
     }
 

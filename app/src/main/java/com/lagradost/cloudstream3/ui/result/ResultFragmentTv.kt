@@ -36,6 +36,7 @@ import com.lagradost.cloudstream3.ui.player.ExtractorLinkGenerator
 import com.lagradost.cloudstream3.ui.player.GeneratorPlayer
 import com.lagradost.cloudstream3.ui.player.NEXT_WATCH_EPISODE_PERCENTAGE
 import com.lagradost.cloudstream3.ui.quicksearch.QuickSearchFragment
+import com.lagradost.cloudstream3.ui.recycleViews
 import com.lagradost.cloudstream3.ui.result.ResultFragment.bindLogo
 import com.lagradost.cloudstream3.ui.result.ResultFragment.getStoredData
 import com.lagradost.cloudstream3.ui.result.ResultFragment.updateUIEvent
@@ -76,6 +77,12 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
     override fun onDestroyView() {
         updateUIEvent -= ::updateUI
         activity?.detachBackPressedCallback(this@ResultFragmentTv.toString())
+        // For the next page
+        binding?.apply {
+            resultRecommendationsList.recycleViews()
+            resultEpisodes.recycleViews()
+            resultCastItems.recycleViews()
+        }
         super.onDestroyView()
     }
 

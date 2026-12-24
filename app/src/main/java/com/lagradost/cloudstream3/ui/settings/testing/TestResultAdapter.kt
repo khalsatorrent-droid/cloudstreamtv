@@ -41,11 +41,6 @@ class TestResultAdapter() :
         }
     }
 
-    override fun onClearView(holder: ViewHolderState<Any>) {
-        val binding = holder.view as? ProviderTestItemBinding ?: return
-        clearImage(binding.actionButton)
-    }
-
     override fun onCreateContent(parent: ViewGroup): ViewHolderState<Any> {
         return ViewHolderState(
             ProviderTestItemBinding.inflate(

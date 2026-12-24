@@ -16,6 +16,7 @@ import com.lagradost.cloudstream3.ui.BaseAdapter
 import com.lagradost.cloudstream3.ui.BaseDiffCallback
 import com.lagradost.cloudstream3.ui.ViewHolderState
 import com.lagradost.cloudstream3.ui.newSharedPool
+import com.lagradost.cloudstream3.ui.recycleViews
 import com.lagradost.cloudstream3.ui.result.FOCUS_SELF
 import com.lagradost.cloudstream3.ui.result.setLinearListLayout
 import com.lagradost.cloudstream3.ui.search.SearchClickCallback
@@ -74,6 +75,18 @@ open class ParentItemAdapter(
         commitCallback: Runnable?
     ) {
         super.submitList(list?.sortedBy { it.list.list.isEmpty() }, commitCallback)
+    }
+
+    /**
+     * A row that is gone gives its posters back, the next row uses them. It kept them, and with
+     * them the adapter of its old place: the saved focus and scroll position of one row then
+     * came back in another one.
+     */
+    override fun onClearView(holder: ViewHolderState<Bundle>) {
+        (holder.view as? HomepageParentBinding)?.homeChildRecyclerview?.apply {
+            clearOnScrollListeners()
+            recycleViews()
+        }
     }
 
     override fun onUpdateContent(
