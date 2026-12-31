@@ -72,7 +72,7 @@ class SimProvider(private val host: String, override var name: String = "Simulat
     ): Boolean {
         delay(100)
         for (n in 1..3) {
-            callback(newExtractorLink(name, "Source $n", "$host/$n/video.mp4", ExtractorLinkType.VIDEO) {
+            callback(newExtractorLink(name, "Source $n", videoUrl ?: "$host/$n/video.mp4", ExtractorLinkType.VIDEO) {
                 quality = 1080
             })
         }
@@ -81,5 +81,8 @@ class SimProvider(private val host: String, override var name: String = "Simulat
 
     companion object {
         const val ROWS = 24
+
+        /** Plays this instead of the small video of [SimServer], for example a 4K file on the PC */
+        var videoUrl: String? = null
     }
 }

@@ -33,6 +33,7 @@ import okio.buffer
 import okio.sink
 import java.io.BufferedReader
 import java.io.File
+import java.time.Instant
 import java.io.IOException
 import java.io.InputStreamReader
 
@@ -59,6 +60,7 @@ object InAppUpdater {
         @JsonProperty("target_commitish") @SerialName("target_commitish") val targetCommitish: String, // Branch
         @JsonProperty("prerelease") @SerialName("prerelease") val prerelease: Boolean,
         @JsonProperty("node_id") @SerialName("node_id") val nodeId: String,
+        @JsonProperty("published_at") @SerialName("published_at") val publishedAt: String? = null,
     )
 
     @Serializable
@@ -175,12 +177,25 @@ object InAppUpdater {
         Log.d(LOG_TAG, "Fetched GitHub tag: $updateCommitHash")
 
         return Update(
-            currentCommitHash() != updateCommitHash,
+            // Another commit is not always a newer one: a build made at home from newer code was
+            // offered the older release as an update every time the app started
+            currentCommitHash() != updateCommitHash &&
+                    isNewerThan(found.publishedAt, BuildConfig.BUILD_DATE),
             foundAsset.browserDownloadUrl,
             updateCommitHash,
             found.body,
             found.nodeId
         )
+    }
+
+    /** If the release came out after this app was built, true when the date is not known */
+    internal fun isNewerThan(publishedAt: String?, buildDate: Long): Boolean {
+        val published = try {
+            publishedAt?.let { Instant.parse(it).toEpochMilli() }
+        } catch (_: Exception) {
+            null
+        } ?: return true
+        return published > buildDate
     }
 
     private val updateLock = Mutex()

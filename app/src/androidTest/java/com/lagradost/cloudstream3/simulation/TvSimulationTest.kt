@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.simulation
 
+import android.accessibilityservice.AccessibilityService
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
@@ -28,7 +29,9 @@ import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.plugins.PluginManager
 import com.lagradost.cloudstream3.simulation.SmoothnessMeter.Companion.log
 import com.lagradost.cloudstream3.ui.home.HomeViewModel
+import com.lagradost.cloudstream3.ui.player.CSPlayerEvent
 import com.lagradost.cloudstream3.ui.player.GeneratorPlayer
+import com.lagradost.cloudstream3.ui.player.PlayerEventSource
 import com.lagradost.cloudstream3.ui.search.SearchFragment
 import com.lagradost.cloudstream3.ui.settings.Globals
 import com.lagradost.cloudstream3.ui.setup.HAS_DONE_SETUP_KEY
@@ -123,8 +126,35 @@ class TvSimulationTest {
         return (SystemClock.elapsedRealtimeNanos() - start) / 1_000_000 + (result and 0)
     }
 
+    /** Logs what the main thread does whenever it does not answer for a second, the app hangs then */
+    private fun watchForHangs() = Thread({
+        val main = android.os.Looper.getMainLooper()
+        val handler = android.os.Handler(main)
+        while (!Thread.currentThread().isInterrupted) {
+            val answered = java.util.concurrent.CountDownLatch(1)
+            val start = SystemClock.elapsedRealtime()
+            handler.postAtFrontOfQueue { answered.countDown() }
+            try {
+                while (!answered.await(1, java.util.concurrent.TimeUnit.SECONDS)) {
+                    val stack = main.thread.stackTrace.take(28).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                    log("HANG ${SystemClock.elapsedRealtime() - start} ms | $stack")
+                    Thread.getAllStackTraces().filter { it.key.name.startsWith("ExoPlayer:Playback") }.forEach { (thread, frames) ->
+                        log("HANG   ${thread.name} ${thread.state} | " + frames.take(22).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" })
+                    }
+                }
+                Thread.sleep(200)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+        }
+    }, "HangWatch").apply {
+        isDaemon = true
+        start()
+    }
+
     @Test
     fun use_the_app_with_a_remote() {
+        watchForHangs()
         val context = instrumentation.targetContext
         val video = instrumentation.context.assets.open("sim.mp4").use { it.readBytes() }
         val server = SimServer(video)
@@ -134,6 +164,16 @@ class TvSimulationTest {
             .putBoolean(context.getString(R.string.auto_update_key), false)
             .putBoolean(context.getString(R.string.auto_update_plugins_key), false)
             .commit()
+        // -e video http://10.0.2.2:8099/uhd.mkv -e buffer 1000: a heavy video with a buffer size in
+        // MB as picked in the settings
+        SimProvider.videoUrl = InstrumentationRegistry.getArguments().getString("video")
+        InstrumentationRegistry.getArguments().getString("buffer")?.toIntOrNull()?.let {
+            PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putInt(context.getString(R.string.video_buffer_size_key), it).commit()
+        }
+        val pipSetting = InstrumentationRegistry.getArguments().getString("pip") != "false"
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+            .putBoolean(context.getString(R.string.pip_enabled_key), pipSetting).commit()
         setKey(HAS_DONE_SETUP_KEY, true)
         setKey(context.getString(R.string.jsdelivr_proxy_key), false)
         val providers = listOf("Simulation", "Second", "Third", "Fourth").map { SimProvider(server.url, it) }
@@ -297,6 +337,11 @@ class TvSimulationTest {
                 log("RESULT player | playing after $took ms")
             }
             meter.measure("playing") { SystemClock.sleep(5000) }
+            if (SimProvider.videoUrl != null) repeat(3) {
+                SystemClock.sleep(8000)
+                meter.memory("heavy video ${it + 1}")
+                log("RESULT heavy video | position ${onMain { player()?.getPosition() }}")
+            }
             meter.measure("player controls") {
                 press(KeyEvent.KEYCODE_DPAD_CENTER, 1, 600)
                 press(KeyEvent.KEYCODE_DPAD_RIGHT, 5, 200)
@@ -310,12 +355,54 @@ class TvSimulationTest {
 
             if (!profile) picture("playing")
             meter.memory("player")
-            meter.measure("leave player") {
+
+            // Behind the home screen the video must not keep its memory and decoder
+            val left = onMain { player()?.getPosition() }!!
+            instrumentation.uiAutomation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            SystemClock.sleep(2000)
+            val pip = onMain { activity?.isInPictureInPictureMode == true }
+            log("RESULT home | picture in picture $pip, setting $pipSetting")
+            if (pip) {
+                // Still plays in the small window, as chosen in the settings
+                assertTrue("Picture in picture although it is off", pipSetting)
+                assertTrue("The small window has no player", onMain { player()?.isActive() == true })
+            } else {
+                // Android itself waits up to 10 s for the home screen to settle before it stops the app
+                waitFor("the player to be freed behind the home screen", 20_000) { player()?.isActive() == false }
+            }
+            SystemClock.sleep(3000)
+            meter.memory("behind home")
+            context.startActivity(
+                context.packageManager.getLeanbackLaunchIntentForPackage(context.packageName)!!
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            waitFor("the video to be back") { player()?.isActive() == true && activity!!.hasWindowFocus() }
+            onMain { player()?.handleEvent(CSPlayerEvent.Play, PlayerEventSource.UI) }
+            waitFor("the video to go on where it was") { (player()?.getPosition() ?: 0) > left + 500 }
+            val back = onMain { player()?.getPosition() }!!
+            log("RESULT home and back | left at $left, on at $back")
+            assertTrue("Went on at $back instead of $left", back - left < 15_000)
+
+            fun leave() {
                 repeat(6) {
                     if (onMain { player() } != null) press(KeyEvent.KEYCODE_BACK, 1, 700)
                 }
             }
+            meter.measure("leave player") { leave() }
             assertTrue("The player is still open", onMain { player() } == null)
+
+            // Opening videos one after the other must neither hang nor pile up memory
+            if (!profile) repeat(8) { round ->
+                SystemClock.sleep(800)
+                press(KeyEvent.KEYCODE_DPAD_CENTER)
+                val from = waitFor("the player to open again") { player()?.isActive() == true }
+                val at = onMain { player()?.getPosition() ?: 0 }
+                val took = from + waitFor("video ${round + 2} to play") { (player()?.getPosition() ?: 0) > at + 500 }
+                log("RESULT reopen ${round + 1} | playing after $took ms")
+                leave()
+                assertTrue("The player is still open", onMain { player() } == null)
+                meter.memory("reopen ${round + 1}")
+            }
         }
         SystemClock.sleep(2000)
         meter.memory("end")

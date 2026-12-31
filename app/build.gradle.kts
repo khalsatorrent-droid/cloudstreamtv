@@ -296,6 +296,8 @@ dependencies {
     implementation("androidx.media3:media3-extractor:$media3Version")
     implementation("androidx.media3:media3-datasource:$media3Version")
     implementation("androidx.media3:media3-database:$media3Version")
+    // MetadataRetriever, reads the frame rate before playback
+    implementation("androidx.media3:media3-inspector:$media3Version")
     implementation("androidx.collection:collection:1.5.0")
     implementation("androidx.exifinterface:exifinterface:1.3.6")
     implementation(libs.video)

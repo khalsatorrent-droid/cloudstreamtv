@@ -21,6 +21,23 @@ import com.lagradost.cloudstream3.mvvm.safe
 import kotlin.math.roundToInt
 
 object PlayerPipHelper {
+    private const val FIRE_TV_DEFAULT_KEY = "firetv_pip_default_applied"
+
+    /**
+     * Picture in picture starts turned off on a Fire TV: a 4K video in the small window keeps
+     * its decoder and buffer behind the home screen, on a stick with 2 GB of memory. Done once,
+     * the switch in the player settings works as usual afterwards.
+     */
+    fun applyFireTvDefault(context: Context) = safe {
+        if (!DeviceProfile.isFireTv) return@safe
+        val preferences = PreferenceManager.getDefaultSharedPreferences(context)
+        if (preferences.getBoolean(FIRE_TV_DEFAULT_KEY, false)) return@safe
+        preferences.edit()
+            .putBoolean(context.getString(R.string.pip_enabled_key), false)
+            .putBoolean(FIRE_TV_DEFAULT_KEY, true)
+            .apply()
+    }
+
     /** Is pip (Player in Player) supported, and enabled? */
     fun Context.isPIPPossible() : Boolean {
         return try {

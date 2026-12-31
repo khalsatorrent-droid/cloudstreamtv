@@ -33,6 +33,7 @@ import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
@@ -124,12 +125,8 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import org.chromium.net.CronetEngine
 import java.io.File
-import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.Executors
-import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLSession
 import kotlin.uuid.toJavaUuid
 
 const val TAG = "CS3ExoPlayer"
@@ -151,7 +148,8 @@ class CS3IPlayer : IPlayer {
 
     /** libass for ASS/SSA subtitles, null if disabled */
     private var assSupport: LibassSubtitleSupport? = null
-
+    private var currentSubtitleDecoder: CustomSubtitleDecoderFactory? = null
+    private var currentTextRenderer: TextRenderer? = null
     private var isPlaying = false
     private var exoPlayer: ExoPlayer? = null
 
@@ -200,6 +198,72 @@ class CS3IPlayer : IPlayer {
             field = value
         }
 
+    /** Files whose picture froze or failed while tunneled, they play without it from then on */
+    private val tunnelingBlocked = HashSet<String>()
+
+    private fun tunnelingAllowed(context: Context): Boolean =
+        frameRateKey !in tunnelingBlocked && wantsTunneling(context)
+
+    /** Turns tunneling off for this file, false if it was not on */
+    private fun leaveTunnel(): Boolean {
+        val key = frameRateKey ?: return false
+        val selector = exoPlayer?.trackSelector as? DefaultTrackSelector ?: return false
+        if (!selector.parameters.tunnelingEnabled || !tunnelingBlocked.add(key)) return false
+        selector.parameters = selector.buildUponParameters().setTunnelingEnabled(false).build()
+        return true
+    }
+
+    /**
+     * A decoder or audio output that fails while tunneled mostly works without the tunnel, so
+     * continue there at the same position instead of giving up on the link.
+     */
+    private fun recoverWithoutTunnel(error: PlaybackException): Boolean {
+        when (error.errorCode) {
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+            PlaybackException.ERROR_CODE_TIMEOUT -> Unit
+
+            else -> return false
+        }
+        if (!leaveTunnel()) return false
+        Log.w(TAG, "${error.errorCodeName} while tunneled, continuing without tunneling")
+        exoPlayer?.prepare()
+        return true
+    }
+
+    private val freezeHandler = Handler(Looper.getMainLooper())
+
+    /**
+     * While tunneled the decoder shows the frames by itself. When it stops doing that, the sound
+     * and the position run on, so neither media3 nor the app notices and the picture hangs until
+     * the video is opened again. This compares the frames shown with the time played.
+     */
+    private val freezeCheck = object : Runnable {
+        private val detector = FrozenPictureDetector()
+
+        override fun run() {
+            val player = exoPlayer ?: return
+            val counters = player.videoDecoderCounters
+            counters?.ensureUpdated()
+            val frozen = detector.update(
+                nowMs = android.os.SystemClock.elapsedRealtime(),
+                watching = player.isTunnelingEnabled && player.isPlaying && counters != null,
+                frames = counters?.renderedOutputBufferCount ?: 0,
+            )
+            if (frozen) {
+                val position = player.currentPosition
+                if (leaveTunnel()) {
+                    Log.w(TAG, "Picture frozen while tunneled, continuing without tunneling")
+                    if (isMediaSeekable) player.seekTo(position)
+                }
+            }
+            freezeHandler.postDelayed(this, FREEZE_CHECK_MS)
+        }
+    }
+
     var cacheSize = 0L
     var simpleCacheSize = 0L
     var videoBufferMs = 0L
@@ -212,7 +276,6 @@ class CS3IPlayer : IPlayer {
             it.isCommandAvailable(Player.COMMAND_GET_CURRENT_MEDIA_ITEM) && it.isCurrentMediaItemSeekable
         } ?: false
 
-    private var ignoreSSL: Boolean = true
     private var playBackSpeed: Float = 1.0f
 
     /**
@@ -785,6 +848,7 @@ class CS3IPlayer : IPlayer {
 
         diagnostics?.stop()
         diagnostics = null
+        freezeHandler.removeCallbacks(freezeCheck)
         exoPlayer?.apply {
             playWhenReady = false
 
@@ -803,7 +867,9 @@ class CS3IPlayer : IPlayer {
             // LiveHelper's map holds the player through its listener, so it is never freed otherwise
             LiveHelper.unregisterPlayer(this)
             stop()
+            val releaseStarted = android.os.SystemClock.elapsedRealtime()
             release()
+            if (!isLayout(PHONE)) checkTvPlaybackThread(releaseStarted)
         }
         assSupport?.release()
         assSupport = null
@@ -826,8 +892,13 @@ class CS3IPlayer : IPlayer {
         saveData()
         if (!isAudioOnlyBackground) {
             handleEvent(CSPlayerEvent.Pause, PlayerEventSource.Player)
+            // A paused 4K video holds the decoder and its whole buffer. Behind the home screen of
+            // a TV stick that gets the app killed, onResume opens it again at the same position
+            if (!isLayout(PHONE) && (currentLink != null || currentDownloadedFile != null)) {
+                releasePlayer(false)
+                freezeHandler.postDelayed({ trimTvAllocator() }, 1000L)
+            }
         }
-        //releasePlayer()
     }
 
     override fun onPause() {
@@ -841,8 +912,11 @@ class CS3IPlayer : IPlayer {
 
     override fun onResume(context: Context) {
         isAudioOnlyBackground = false
-        if (exoPlayer == null)
+        if (exoPlayer == null) {
             reloadPlayer(context)
+            // The messages for the skip buttons went with the old player
+            if (exoPlayer != null && lastTimeStamps.isNotEmpty()) addTimeStamps(lastTimeStamps)
+        }
     }
 
     override fun release() {
@@ -954,7 +1028,7 @@ class CS3IPlayer : IPlayer {
         // A tunneled decoder only plays at normal speed, so leave the tunnel while sped up
         (exoPlayer?.trackSelector as? DefaultTrackSelector)?.let { selector ->
             val ctx = CloudStreamApp.context
-            val tunnel = ctx != null && speed == 1f && wantsTunneling(ctx)
+            val tunnel = ctx != null && speed == 1f && tunnelingAllowed(ctx)
             if (selector.parameters.tunnelingEnabled != tunnel) {
                 selector.parameters = selector.buildUponParameters().setTunnelingEnabled(tunnel).build()
             }
@@ -1022,12 +1096,45 @@ class CS3IPlayer : IPlayer {
         private val TV_BUFFER_NUM = if (DeviceProfile.isFireTv) 1L else 2L
         private val TV_BUFFER_DEN = if (DeviceProfile.isFireTv) 2L else 5L
 
-        /** Playback thread for TV, shared by every player and kept for the life of the app */
-        private val tvPlaybackThread by lazy {
-            android.os.HandlerThread(
-                "ExoPlayer:PlaybackTv",
-                android.os.Process.THREAD_PRIORITY_URGENT_AUDIO
-            ).apply { start() }
+        private const val FREEZE_CHECK_MS = 1000L
+
+        private fun newTvPlaybackThread() = android.os.HandlerThread(
+            "ExoPlayer:PlaybackTv",
+            android.os.Process.THREAD_PRIORITY_URGENT_AUDIO
+        ).apply { start() }
+
+        /** Playback thread for TV, shared by every player and kept while it answers */
+        private var tvPlaybackThread: android.os.HandlerThread? = null
+
+        /** When the release began that the playback thread has not come back from, 0 if none */
+        @Volatile
+        private var tvThreadBusySince = 0L
+
+        private const val TV_THREAD_STUCK_MS = 450L
+
+        /** Call after releasing a player whose release began at [releaseStarted] */
+        private fun checkTvPlaybackThread(releaseStarted: Long) {
+            val thread = tvPlaybackThread ?: return
+            tvThreadBusySince = releaseStarted
+            Handler(thread.looper).post { tvThreadBusySince = 0L }
+        }
+
+        /**
+         * A decoder that hangs while it is released keeps this thread, media3 only stops waiting
+         * for it. Every later video would then load forever, so those get a new thread.
+         */
+        @MainThread
+        private fun tvPlaybackLooper(): Looper {
+            val busySince = tvThreadBusySince
+            val stuck = busySince != 0L &&
+                    android.os.SystemClock.elapsedRealtime() - busySince > TV_THREAD_STUCK_MS
+            if (stuck) {
+                Log.w(TAG, "Playback thread hangs, using a new one")
+                tvPlaybackThread?.quitSafely()
+                tvPlaybackThread = null
+                tvThreadBusySince = 0L
+            }
+            return (tvPlaybackThread ?: newTvPlaybackThread().also { tvPlaybackThread = it }).looper
         }
 
         /**
@@ -1119,6 +1226,21 @@ class CS3IPlayer : IPlayer {
         @Volatile
         private var tvPoolSize = 0L
 
+        /** Gives the buffer pool back to the system, unless a video uses it */
+        private fun trimTvAllocator() {
+            if (tvPoolSize == 0L) return
+            if (tvAllocatorFill?.isAlive == true) return
+            if (tvAllocator.totalBytesAllocated != 0) return
+            tvAllocator.setTargetBufferSize(0)
+            tvPoolSize = 0
+            OffHeapAllocations.onPoolEmptied()
+            // The memory is only unmapped once its buffers are collected
+            Thread({ Runtime.getRuntime().gc() }, "PoolGc").apply {
+                priority = Thread.MIN_PRIORITY
+                start()
+            }
+        }
+
         /** Make sure the pool holds [bytes], on a background thread */
         private fun fillTvAllocator(context: Context, bytes: Int) {
             if (!tvAllocatorCallbacks) {
@@ -1127,21 +1249,13 @@ class CS3IPlayer : IPlayer {
                 context.applicationContext.registerComponentCallbacks(object :
                     android.content.ComponentCallbacks2 {
                     override fun onTrimMemory(level: Int) {
-                        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) trim()
+                        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) trimTvAllocator()
                     }
 
                     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {}
 
                     @Deprecated("Deprecated in Java")
-                    override fun onLowMemory() = trim()
-
-                    fun trim() {
-                        if (tvAllocatorFill?.isAlive == true) return
-                        if (tvAllocator.totalBytesAllocated != 0) return
-                        tvAllocator.setTargetBufferSize(0)
-                        tvPoolSize = 0
-                        OffHeapAllocations.onPoolEmptied()
-                    }
+                    override fun onLowMemory() = trimTvAllocator()
                 })
             }
             if (tvAllocatorFill?.isAlive == true) return
@@ -1227,6 +1341,11 @@ class CS3IPlayer : IPlayer {
          * */
         @Volatile
         private var cronetEngine: CronetEngine? = null
+
+        /** Shared by every video, each link used to leave a thread of its own behind */
+        private val cronetExecutor by lazy {
+            Executors.newSingleThreadExecutor { task -> Thread(task, "CronetCallbacks").apply { isDaemon = true } }
+        }
 
         /**
          * How many active sessions we have.
@@ -1393,7 +1512,7 @@ class CS3IPlayer : IPlayer {
                     OkHttpDataSource.Factory(videoHttpClient()).setUserAgent(userAgent)
                 } else {
                     Log.d(TAG, "Using CronetDataSource for $link")
-                    CronetDataSource.Factory(engine, Executors.newSingleThreadExecutor())
+                    CronetDataSource.Factory(engine, cronetExecutor)
                         .apply {
                             // The default 32 KB read is a round trip through the executor
                             // every 32 KB, about 400 a second for a 4K remux, which the stick's
@@ -1534,9 +1653,6 @@ class CS3IPlayer : IPlayer {
                 .build()
             return trackSelector
         }
-
-        private var currentSubtitleDecoder: CustomSubtitleDecoderFactory? = null
-        private var currentTextRenderer: TextRenderer? = null
     }
 
     private fun getCurrentTimestamp(writePosition: Long? = null): VideoSkipStamp? {
@@ -1764,11 +1880,14 @@ class CS3IPlayer : IPlayer {
         /** External audio tracks to merge with the video */
         audioSources: List<MediaSource> = emptyList()
     ): ExoPlayer {
-        val targetBufferBytes = if (cacheSize <= 0) {
+        val wantedBufferBytes = if (cacheSize <= 0) {
             automaticTargetBufferBytes()
         } else {
             if (cacheSize > Int.MAX_VALUE) Int.MAX_VALUE else cacheSize.toInt()
         }
+        // Also for a size picked in the settings: more than this and Fire OS kills the app
+        val targetBufferBytes = if (isLayout(PHONE)) wantedBufferBytes else wantedBufferBytes
+            .coerceAtMost(DeviceProfile.safeBufferBytes(context, tvPoolBytes()).toInt())
         // One libass instance per player
         assSupport?.release()
         val libass = LibassSubtitleSupport.createIfEnabled(context)
@@ -1783,7 +1902,7 @@ class CS3IPlayer : IPlayer {
                     // then rushes to catch up with the sound. Give it the highest priority
                     // Android allows for media, above the loader threads
                     if (!isLayout(PHONE) && !useStandardEngine(context)) {
-                        setPlaybackLooper(tvPlaybackThread.looper)
+                        setPlaybackLooper(tvPlaybackLooper())
                     }
                 }
                 .setMediaSourceFactory(
@@ -1951,6 +2070,7 @@ class CS3IPlayer : IPlayer {
                             CustomDecoder.subtitleOffset = subtitleOffset
                             val decoder = CustomSubtitleDecoderFactory(libass)
 
+                            @OptIn(ExperimentalApi::class)
                             val currentTextRenderer = TextRenderer(
                                 customTextOutput,
                                 eventHandler.looper,
@@ -1977,7 +2097,7 @@ class CS3IPlayer : IPlayer {
                         context = context,
                         maxVideoHeight = maxVideoHeight,
                         // A tunneled decoder only plays at normal speed, see setPlaybackSpeed
-                        tunnelingEnabled = playBackSpeed == 1f && wantsTunneling(context)
+                        tunnelingEnabled = playBackSpeed == 1f && tunnelingAllowed(context)
                     )
                 )
                 // Allows any seeking to be +- 0.3s to allow for faster seeking
@@ -2083,8 +2203,6 @@ class CS3IPlayer : IPlayer {
                 when (drm.uuid) {
                     CLEARKEY_DRM_UUID.toJavaUuid() -> {
                         // Use headers from DrmMetadata for media requests
-                        val client = dataSourceFactory
-                            ?: throw IllegalArgumentException("Must supply onlineSource")
                         val drmCallback =
                             LocalMediaDrmCallback("{\"keys\":[{\"kty\":\"${drm.kty}\",\"k\":\"${drm.key}\",\"kid\":\"${drm.kid}\"}],\"type\":\"temporary\"}".toByteArray())
                         val manager = DefaultDrmSessionManager.Builder()
@@ -2097,7 +2215,7 @@ class CS3IPlayer : IPlayer {
                             )
                             .build(drmCallback)
 
-                        DashMediaSource.Factory(client)
+                        defaultMediaSourceFactory
                             .setDrmSessionManagerProvider { manager }
                             .createMediaSource(item.mediaItem)
                     }
@@ -2118,7 +2236,7 @@ class CS3IPlayer : IPlayer {
                             )
                             .build(drmCallback)
 
-                        DashMediaSource.Factory(client)
+                        defaultMediaSourceFactory
                             .setDrmSessionManagerProvider { manager }
                             .createMediaSource(item.mediaItem)
                     }
@@ -2287,7 +2405,7 @@ class CS3IPlayer : IPlayer {
                 UpdatedDefaultExtractorsFactory()
                     .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX)
             )
-            androidx.media3.exoplayer.MetadataRetriever.Builder(context, mediaItem)
+            androidx.media3.inspector.MetadataRetriever.Builder(context, mediaItem)
                 .setMediaSourceFactory(factory)
                 .build()
                 .use { retriever ->
@@ -2349,6 +2467,8 @@ class CS3IPlayer : IPlayer {
             event(PlayerAttachedEvent(exoPlayer))
             exoPlayer?.prepare()
             startDiagnostics(context)
+            freezeHandler.removeCallbacks(freezeCheck)
+            if (!isLayout(PHONE)) freezeHandler.postDelayed(freezeCheck, FREEZE_CHECK_MS)
 
             // For offline fragmented MP4s, FLAG_MERGE_FRAGMENTED_SIDX builds the SIDX seek map
             // incrementally as data is buffered. The initial seek resolves to the nearest merged
@@ -2477,6 +2597,8 @@ class CS3IPlayer : IPlayer {
                     // allow playing the buffer without internet. The duration alone does not tell:
                     // a HLS playlist gives it before any of the video has loaded.
                     when {
+                        recoverWithoutTunnel(error) -> Unit
+
                         error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
                                 && exoPlayer?.duration != TIME_UNSET && hasUsedFirstRender -> {
                             exoPlayer?.prepare()
@@ -2828,17 +2950,6 @@ class CS3IPlayer : IPlayer {
             }
 
             currentLink = link
-
-            if (ignoreSSL) {
-                // Disables ssl check
-                val sslContext: SSLContext = SSLContext.getInstance("TLS")
-                sslContext.init(null, arrayOf(SSLTrustManager()), SecureRandom())
-                sslContext.createSSLEngine()
-                HttpsURLConnection.setDefaultHostnameVerifier { _: String, _: SSLSession ->
-                    true
-                }
-                HttpsURLConnection.setDefaultSSLSocketFactory(sslContext.socketFactory)
-            }
 
 
             val mediaItems = when (link) {
