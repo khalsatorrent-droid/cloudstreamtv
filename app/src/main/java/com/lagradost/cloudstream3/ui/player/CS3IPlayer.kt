@@ -1342,11 +1342,6 @@ class CS3IPlayer : IPlayer {
         @Volatile
         private var cronetEngine: CronetEngine? = null
 
-        /** Shared by every video, each link used to leave a thread of its own behind */
-        private val cronetExecutor by lazy {
-            Executors.newSingleThreadExecutor { task -> Thread(task, "CronetCallbacks").apply { isDaemon = true } }
-        }
-
         /**
          * How many active sessions we have.
          *
@@ -1512,7 +1507,7 @@ class CS3IPlayer : IPlayer {
                     OkHttpDataSource.Factory(videoHttpClient()).setUserAgent(userAgent)
                 } else {
                     Log.d(TAG, "Using CronetDataSource for $link")
-                    CronetDataSource.Factory(engine, cronetExecutor)
+                    CronetDataSource.Factory(engine, Executors.newSingleThreadExecutor())
                         .apply {
                             // The default 32 KB read is a round trip through the executor
                             // every 32 KB, about 400 a second for a 4K remux, which the stick's
