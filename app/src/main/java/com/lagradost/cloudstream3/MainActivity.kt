@@ -129,6 +129,7 @@ import com.lagradost.cloudstream3.ui.settings.SettingsGeneral
 import com.lagradost.cloudstream3.ui.setup.HAS_DONE_SETUP_KEY
 import com.lagradost.cloudstream3.ui.setup.SetupFragmentExtensions
 import com.lagradost.cloudstream3.utils.ApkInstaller
+import com.lagradost.cloudstream3.utils.AppCompiler
 import com.lagradost.cloudstream3.utils.AppContextUtils.getApiDubstatusSettings
 import com.lagradost.cloudstream3.utils.AppContextUtils.html
 import com.lagradost.cloudstream3.utils.AppContextUtils.isCastApiAvailable
@@ -672,6 +673,16 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         } catch (e: Exception) {
             logError(e)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        AppCompiler.cancel()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations && isLayout(TV)) AppCompiler.compileSoon(this)
     }
 
     override fun onPause() {
@@ -2068,7 +2079,8 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             migrateResumeWatching()
         }
 
-        main {
+        // Asks another app, which can take a while on a TV stick
+        ioSafe {
             val channelId =
                 TvChannelUtils.getChannelId(this@MainActivity, getString(R.string.app_name))
             if (channelId == null) {
