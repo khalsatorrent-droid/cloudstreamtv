@@ -65,7 +65,10 @@ lifecycleViewmodelCompose = "2.11.0"
 # "Error was captured in composition. java.lang.AbstractMethodError"
 jvmTarget = "11"
 jdkToolchain = "17"
-minSdk = "23"
+# Do not go below 24: D8 then rewrites default interface methods, and because the stock media3-exoplayer
+# is excluded for app/libs/media3-exoplayer-patched.aar it cannot see the interfaces the HLS, DASH and
+# nextlib classes implement. Every HLS video then crashes with AbstractMethodError (SampleStream.getFlags).
+minSdk = "24"
 compileSdk = "37"
 targetSdk = "36"
 

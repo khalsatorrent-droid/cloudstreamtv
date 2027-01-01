@@ -71,8 +71,9 @@ class SimProvider(private val host: String, override var name: String = "Simulat
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         delay(100)
+        val linkType = if (videoUrl?.contains(".m3u8") == true) ExtractorLinkType.M3U8 else ExtractorLinkType.VIDEO
         for (n in 1..3) {
-            callback(newExtractorLink(name, "Source $n", videoUrl ?: "$host/$n/video.mp4", ExtractorLinkType.VIDEO) {
+            callback(newExtractorLink(name, "Source $n", videoUrl ?: "$host/$n/video.mp4", linkType) {
                 quality = 1080
             })
         }

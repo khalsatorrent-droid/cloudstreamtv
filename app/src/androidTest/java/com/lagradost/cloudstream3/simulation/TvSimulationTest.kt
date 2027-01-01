@@ -411,6 +411,81 @@ class TvSimulationTest {
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
     }
 
+    /** -e hls http://10.0.2.2:8097/a/index.m3u8,http://...: plays each kind of stream, from S02E06 on */
+    @Test
+    fun play_hls_streams() {
+        val streams = InstrumentationRegistry.getArguments().getString("hls")?.split(",")
+        org.junit.Assume.assumeTrue("No streams given", streams != null)
+        val context = instrumentation.targetContext
+        val server = SimServer(ByteArray(0))
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+            .putInt(context.getString(R.string.app_layout_key), 1)
+            .putBoolean(context.getString(R.string.auto_update_key), false)
+            .putBoolean(context.getString(R.string.auto_update_plugins_key), false)
+            .commit()
+        setKey(HAS_DONE_SETUP_KEY, true)
+        val provider = SimProvider(server.url)
+        APIHolder.allProviders.add(provider)
+        APIHolder.addPluginMapping(provider)
+        DataStoreHelper.currentHomePage = provider.name
+        context.startActivity(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        waitFor("the app to open") { activity != null && activity!!.hasWindowFocus() }
+        SystemClock.sleep(3000)
+        fun player() = navHost.childFragmentManager.fragments.firstNotNullOfOrNull { it as? GeneratorPlayer }?.player
+        fun leave() = repeat(6) { if (onMain { player() } != null) press(KeyEvent.KEYCODE_BACK, 1, 700) }
+        for ((n, url) in streams!!.withIndex()) {
+            val kind = url.substringBeforeLast('/').substringAfterLast('/')
+            log("HLS $kind")
+            step("hls $kind") {
+                SimProvider.videoUrl = url
+                onMain { (activity as MainActivity).loadResultForTest("${provider.mainUrl}/title/${100 + n}") }
+                waitFor("the details page") { (find<RecyclerView>(R.id.result_episodes)?.adapter?.itemCount ?: 0) > 5 }
+                SystemClock.sleep(1500)
+                // The second season, sixth episode
+                val model = onMain {
+                    ViewModelProvider(navHost.childFragmentManager.primaryNavigationFragment!!)[
+                        com.lagradost.cloudstream3.ui.result.ResultViewModel2::class.java]
+                }
+                onMain { model.changeSeason(2) }
+                fun episode() = (model.episodes.value as? com.lagradost.cloudstream3.mvvm.Resource.Success)
+                    ?.value?.firstOrNull { it.season == 2 && it.episode == 6 }
+                waitFor("S02E06 in the list") { episode() != null }
+                for (round in 1..2) {
+                    onMain {
+                        model.handleAction(
+                            com.lagradost.cloudstream3.ui.result.EpisodeClickEvent(
+                                com.lagradost.cloudstream3.ui.result.ACTION_PLAY_EPISODE_IN_PLAYER, episode()!!
+                            )
+                        )
+                    }
+                    waitFor("the player", 15_000) { player() != null }
+                    // A resumed position is there before anything plays: look at the progress after the tracks
+                    fun tracks() = player()?.getVideoTracks()
+                    val took = waitFor("$kind to have tracks", 30_000) { !tracks()?.allVideoTracks.isNullOrEmpty() }
+                    fun plays(what: String) {
+                        val from = onMain { player()?.getPosition() ?: 0 }
+                        waitFor("$kind to $what", 30_000) {
+                            player()?.getIsPlaying() == true && (player()?.getPosition() ?: 0) > from + 1500
+                        }
+                    }
+                    plays("play")
+                    onMain { player()?.seekTo(20_000L * round, PlayerEventSource.UI) }
+                    SystemClock.sleep(500)
+                    plays("play after seeking")
+                    val tracks = onMain { tracks() }
+                    log("RESULT hls $kind | round $round plays after $took ms, video ${tracks?.allVideoTracks?.size} audio ${tracks?.allAudioTracks?.size} text ${tracks?.allTextTracks?.size}")
+                    leave()
+                }
+            }
+            leave()
+        }
+        log("DONE")
+        server.close()
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
     private fun MainActivity.loadResultForTest(url: String) {
         com.lagradost.cloudstream3.utils.AppContextUtils.run {
             loadResult(url, "Simulation", "Film with a name 7")
